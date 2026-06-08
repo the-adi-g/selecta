@@ -63,6 +63,24 @@ def test_add_is_idempotent(env: tuple[Path, Path, list[str]]) -> None:
     assert "1 sources watched" in result.output  # not duplicated
 
 
+def test_add_dry_run_writes_nothing(env: tuple[Path, Path, list[str]]) -> None:
+    config_dir, _data, flags = env
+    result = runner.invoke(app, [*flags, "--dry-run", "add", "spotify://p1"])
+    assert result.exit_code == 0
+    assert "would add" in result.output.lower()
+    assert not (config_dir / "watchlist.yaml").exists()  # no mutation under dry-run
+
+
+def test_enqueue_dry_run_inserts_nothing(env: tuple[Path, Path, list[str]]) -> None:
+    _config, data_dir, flags = env
+    result = runner.invoke(app, [*flags, "--dry-run", "enqueue", "Four Tet - Baby"])
+    assert result.exit_code == 0
+    assert "would queue" in result.output.lower()
+    db = _db(data_dir)
+    assert db.conn.execute("SELECT COUNT(*) FROM queue").fetchone()[0] == 0
+    db.close()
+
+
 def test_status_on_empty_db(env: tuple[Path, Path, list[str]]) -> None:
     _config, _data, flags = env
     result = runner.invoke(app, [*flags, "status"])

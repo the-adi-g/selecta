@@ -121,7 +121,9 @@ def run_listener(
         updates = client.get_updates(offset=offset, timeout=long_poll_timeout)
         for message in updates:
             offset = message.update_id + 1
-            if allowed_chats and message.chat_id not in allowed_chats:
+            # Deny-all on an empty allowlist (never allow-all): only explicitly
+            # listed chats are served.
+            if message.chat_id not in allowed_chats:
                 continue
             reply = handle_message(db, message, resolver=resolver)
             if reply is not None:

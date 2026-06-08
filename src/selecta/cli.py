@@ -232,6 +232,9 @@ def add(
     """Append a playlist URL or loose query to the watchlist."""
     app_ctx = _ctx(ctx)
     entry = WatchlistEntry(source=source, name=name, crate=crate)
+    if app_ctx.dry_run:
+        console.print(f"[cyan]Would add[/cyan] {source} to the watchlist (dry-run).")
+        return
     watchlist = add_watchlist_entry(app_ctx.paths.config_dir, entry)
     console.print(f"[green]Added[/green] {source} ({len(watchlist.entries)} sources watched).")
 
@@ -248,6 +251,9 @@ def enqueue(
     from selecta.agent import build_resolver, resolve_and_enqueue
 
     app_ctx = _ctx(ctx)
+    if app_ctx.dry_run:
+        console.print(f"[cyan]Would queue[/cyan] {source!r} for the next run (dry-run).")
+        return
     settings = _settings(app_ctx)
     secrets = load_secrets(app_ctx.paths.env_file)
     resolver = build_resolver(settings, api_key=secrets.llm_api_key)

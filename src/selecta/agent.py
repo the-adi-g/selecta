@@ -106,8 +106,20 @@ def parse_resolution(text: str) -> ResolvedTrack | None:
     return ResolvedTrack(
         artist=data.get("artist") or None,
         title=str(title),
-        confidence=float(data.get("confidence", 0.0)),
+        confidence=_coerce_confidence(data.get("confidence")),
     )
+
+
+def _coerce_confidence(value: Any) -> float:
+    """Coerce an untrusted ``confidence`` to a float; tolerate null/garbage.
+
+    The model can return ``null``, a string, or a non-number; none of those must
+    raise out of :func:`parse_resolution` (it would crash the Telegram loop).
+    """
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def build_resolver(settings: Settings, *, api_key: str | None = None) -> Resolver | None:

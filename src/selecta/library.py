@@ -233,11 +233,23 @@ def ingest_path(
 
     meta = reader(working)
     rel = render_relative_path(settings.library.name_format, meta)
-    target = (library_root / rel).with_suffix(working.suffix.lower())
+    # Append the extension as a string, not via with_suffix: a rendered name can
+    # legitimately contain dots ("Glue 2.0", "Mr. Saxobeat") and with_suffix would
+    # truncate everything after the last one.
+    base = library_root / rel
+    target = base.with_name(base.name + working.suffix.lower())
 
     if target.resolve() != working.resolve():
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(working), str(target))
+        if target.exists() and hash_file(target) == hash_file(working):
+            # Identical content already in the library — drop the duplicate source
+            # and keep the canonical copy in place (idempotent re-ingest).
+            working.unlink(missing_ok=True)
+        else:
+            # A *different* file already occupies this name (distinct rips that
+            # render to the same path) — disambiguate rather than overwrite it.
+            target = _free_path(target)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(working), str(target))
 
     return Ingested(
         path=target,
@@ -245,6 +257,17 @@ def ingest_path(
         meta=meta,
         transcoded=transcoded,
     )
+
+
+def _free_path(target: Path) -> Path:
+    """Return ``target`` if free, else the same name with a ``(2)``/``(3)`` suffix."""
+    if not target.exists():
+        return target
+    stem, suffix, parent = target.stem, target.suffix, target.parent
+    n = 2
+    while (cand := parent / f"{stem} ({n}){suffix}").exists():
+        n += 1
+    return cand
 
 
 @dataclass
@@ -329,11 +352,12 @@ class DedupResult:
 
 def _track_quality(track: Track) -> tuple[int, int, int]:
     path = Path(track.filepath)
-    size = path.stat().st_size if path.exists() else 0
-    bitrate: int | None = None
-    if path.exists():
-        bitrate = read_metadata(path).bitrate_kbps
-    return quality_rank(track.format, bitrate_kbps=bitrate, size=size)
+    if not path.exists():
+        # A row whose file is missing must never out-rank a present file (else
+        # dedup would keep the phantom and delete the only playable copy).
+        return (-1, -1, -1)
+    bitrate = read_metadata(path).bitrate_kbps
+    return quality_rank(track.format, bitrate_kbps=bitrate, size=path.stat().st_size)
 
 
 def dedup(db: Database, *, dry_run: bool = False) -> DedupResult:
@@ -358,20 +382,25 @@ def dedup(db: Database, *, dry_run: bool = False) -> DedupResult:
                 result.kept.append(tracks[0].id)
             continue
         keeper = max(tracks, key=_track_quality)
+        keeper_path = Path(keeper.filepath).resolve()
         result.kept.append(keeper.id)
         for track in tracks:
             if track.id == keeper.id:
                 continue
             result.removed.append(track.id)
             if not dry_run:
-                _delete_track(db, track, result)
+                _delete_track(db, track, result, keeper_path=keeper_path)
 
     return result
 
 
-def _delete_track(db: Database, track: Track, result: DedupResult) -> None:
+def _delete_track(
+    db: Database, track: Track, result: DedupResult, *, keeper_path: Path | None = None
+) -> None:
     path = Path(track.filepath)
-    if path.exists():
+    # Never unlink the file the keeper points at (defends against two rows that
+    # somehow share a path — see ingest collision handling).
+    if path.exists() and (keeper_path is None or path.resolve() != keeper_path):
         path.unlink()
         result.files_deleted.append(str(path))
     db.conn.execute("DELETE FROM tracks WHERE id = ?", (track.id,))

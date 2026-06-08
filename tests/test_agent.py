@@ -5,6 +5,8 @@ The LLM is mocked via a stub Resolver. No network, no provider, no key.
 
 from __future__ import annotations
 
+import pytest
+
 from selecta.agent import (
     ResolvedTrack,
     build_resolver,
@@ -43,6 +45,15 @@ def test_parse_resolution_tolerates_surrounding_text() -> None:
 def test_parse_resolution_rejects_no_title() -> None:
     assert parse_resolution('{"artist": "X", "title": null}') is None
     assert parse_resolution("not json") is None
+
+
+@pytest.mark.parametrize("conf", ["null", '"high"', "[]", '"0.8"'])
+def test_parse_resolution_tolerates_bad_confidence(conf: str) -> None:
+    # Untrusted model output must never raise out of the parser (it would crash
+    # the Telegram long-poll loop). "0.8" (numeric string) still coerces.
+    got = parse_resolution(f'{{"title": "Baby", "confidence": {conf}}}')
+    assert got is not None and got.title == "Baby"
+    assert got.confidence == (0.8 if conf == '"0.8"' else 0.0)
 
 
 # --------------------------------------------------------------------------- #

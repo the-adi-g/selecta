@@ -138,9 +138,75 @@ def test_ingest_transcodes_wav_with_injected_transcoder(tmp_path: Path) -> None:
     assert not src.exists()
 
 
+def test_ingest_preserves_dots_in_name(tmp_path: Path) -> None:
+    # Regression: with_suffix() used to truncate "Glue 2.0" -> "Glue 2".
+    src = tmp_path / "download" / "raw.flac"
+    src.parent.mkdir()
+    src.write_bytes(b"AUDIO")
+    result = ingest_path(
+        src,
+        settings=_settings(tmp_path / "lib"),
+        reader=_fake_reader(TrackMeta(artist="Bicep", title="Glue 2.0", format="flac")),
+    )
+    assert result.path == tmp_path / "lib" / "Bicep - Glue 2.0.flac"
+    assert result.path.exists()
+
+
+def test_ingest_disambiguates_colliding_distinct_files(tmp_path: Path) -> None:
+    # Two *different* files that render to the same name must not clobber.
+    settings = _settings(tmp_path / "lib")
+    reader = _fake_reader(TrackMeta(artist="Bicep", title="Glue", format="flac"))
+
+    first = tmp_path / "dl" / "one.flac"
+    first.parent.mkdir()
+    first.write_bytes(b"FIRST")
+    r1 = ingest_path(first, settings=settings, reader=reader)
+
+    second = tmp_path / "dl" / "two.flac"
+    second.write_bytes(b"SECOND-DIFFERENT")
+    r2 = ingest_path(second, settings=settings, reader=reader)
+
+    assert r1.path != r2.path  # not overwritten
+    assert r1.path.read_bytes() == b"FIRST"
+    assert r2.path.read_bytes() == b"SECOND-DIFFERENT"
+
+
+def test_ingest_identical_content_is_idempotent(tmp_path: Path) -> None:
+    settings = _settings(tmp_path / "lib")
+    reader = _fake_reader(TrackMeta(artist="Bicep", title="Glue", format="flac"))
+
+    first = tmp_path / "dl" / "one.flac"
+    first.parent.mkdir()
+    first.write_bytes(b"SAME")
+    r1 = ingest_path(first, settings=settings, reader=reader)
+
+    second = tmp_path / "dl" / "two.flac"
+    second.write_bytes(b"SAME")  # identical content
+    r2 = ingest_path(second, settings=settings, reader=reader)
+
+    assert r1.path == r2.path  # collapsed onto the canonical copy
+    assert not second.exists()  # duplicate source dropped
+
+
 # --------------------------------------------------------------------------- #
 # Dedup
 # --------------------------------------------------------------------------- #
+
+
+def test_dedup_keeps_present_file_over_missing_lossless(tmp_path: Path) -> None:
+    # Regression: a missing-file FLAC row must not out-rank a present MP3 and
+    # cause the only playable file to be deleted.
+    db = Database.open(":memory:")
+    lib = tmp_path / "lib"
+    mp3 = _add_file_track(db, lib, "a.mp3", b"mp3", artist="Bicep", title="Glue", fmt="mp3")
+    # A flac row whose file never existed / was moved away.
+    ghost = db.upsert_track(
+        content_hash="ghost", filepath=str(lib / "gone.flac"),
+        artist="Bicep", title="Glue", format="flac",
+    )
+    result = dedup(db)
+    assert mp3 in result.kept and ghost in result.removed
+    assert (lib / "a.mp3").exists()  # real file survives
 
 
 def _add_file_track(db: Database, root: Path, name: str, content: bytes, *, artist: str,

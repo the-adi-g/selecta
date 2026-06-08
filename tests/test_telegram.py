@@ -89,6 +89,15 @@ def test_listener_ignores_non_allowlisted_chat() -> None:
     assert db.queue_by_status(QueueStatus.PENDING) == []  # and nothing queued
 
 
+def test_listener_empty_allowlist_denies_all() -> None:
+    # An empty allowlist must be deny-all, never allow-all.
+    db = Database.open(":memory:")
+    client = FakeClient([[TelegramMessage(update_id=10, chat_id=7, text="Anyone - Track")]])
+    run_listener(db, client, allowed_chats=set(), should_stop=client.exhausted)
+    assert client.sent == []
+    assert db.queue_by_status(QueueStatus.PENDING) == []
+
+
 def test_listener_advances_offset_past_messages() -> None:
     db = Database.open(":memory:")
     seen_offsets: list[int | None] = []
