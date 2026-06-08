@@ -1,0 +1,231 @@
+"""Phase 4: hashing stability, normalization, dedup, and ingest/transcode."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from selecta.config import Settings
+from selecta.db import Database
+from selecta.hashing import hash_file
+from selecta.library import (
+    TrackMeta,
+    dedup,
+    ingest_path,
+    normalize_track_key,
+    quality_rank,
+    render_relative_path,
+)
+
+
+def _settings(library_root: Path, name_format: str = "{artist} - {title}") -> Settings:
+    return Settings.model_validate(
+        {"library": {"path": str(library_root), "name_format": name_format}}
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Hashing
+# --------------------------------------------------------------------------- #
+
+
+def test_hash_is_stable_and_content_addressed(tmp_path: Path) -> None:
+    a = tmp_path / "a.bin"
+    b = tmp_path / "b.bin"  # same content, different name/location
+    a.write_bytes(b"identical")
+    b.write_bytes(b"identical")
+    assert hash_file(a) == hash_file(b)
+
+    a.write_bytes(b"different")
+    assert hash_file(a) != hash_file(b)
+
+
+# --------------------------------------------------------------------------- #
+# Normalization
+# --------------------------------------------------------------------------- #
+
+
+def test_normalize_is_case_and_punctuation_insensitive() -> None:
+    assert normalize_track_key("Bicep", "Glue") == normalize_track_key("bicep", "  glue! ")
+
+
+def test_normalize_preserves_remix_suffix() -> None:
+    original = normalize_track_key("Bicep", "Glue")
+    remix = normalize_track_key("Bicep", "Glue (Bicep Remix)")
+    assert original != remix  # a remix is NOT a duplicate of the original
+
+
+def test_quality_rank_prefers_lossless_then_bitrate() -> None:
+    assert quality_rank("flac") > quality_rank("mp3", bitrate_kbps=320)
+    assert quality_rank("mp3", bitrate_kbps=320) > quality_rank("mp3", bitrate_kbps=128)
+
+
+# --------------------------------------------------------------------------- #
+# Filename rendering
+# --------------------------------------------------------------------------- #
+
+
+def test_render_relative_path_basic() -> None:
+    rel = render_relative_path("{artist} - {title}", TrackMeta(artist="Bicep", title="Glue"))
+    assert rel == Path("Bicep - Glue")
+
+
+def test_render_relative_path_allows_template_subdirs() -> None:
+    rel = render_relative_path(
+        "{artist}/{title}", TrackMeta(artist="Four Tet", title="Baby")
+    )
+    assert rel == Path("Four Tet/Baby")
+
+
+def test_render_relative_path_sanitizes_token_separators() -> None:
+    # A slash inside the artist value must not create a spurious directory.
+    rel = render_relative_path("{artist}", TrackMeta(artist="AC/DC"))
+    assert rel == Path("ACDC")
+
+
+def test_render_relative_path_empty_falls_back() -> None:
+    rel = render_relative_path("{artist} - {title}", TrackMeta())
+    assert rel == Path("unknown")
+
+
+# --------------------------------------------------------------------------- #
+# Ingest (transcoder + reader injected — no ffmpeg/mutagen in the core suite)
+# --------------------------------------------------------------------------- #
+
+
+def _fake_reader(meta: TrackMeta):
+    return lambda _path: meta
+
+
+def test_ingest_lays_file_out_per_name_format(tmp_path: Path) -> None:
+    src = tmp_path / "download" / "raw.flac"
+    src.parent.mkdir()
+    src.write_bytes(b"AUDIO")
+    settings = _settings(tmp_path / "lib")
+
+    result = ingest_path(
+        src,
+        settings=settings,
+        reader=_fake_reader(TrackMeta(artist="Bicep", title="Glue", format="flac")),
+    )
+    assert result.path == tmp_path / "lib" / "Bicep - Glue.flac"
+    assert result.path.exists()
+    assert not src.exists()  # moved, not copied
+    assert result.content_hash == hash_file(result.path)
+    assert result.transcoded is False
+
+
+def test_ingest_transcodes_wav_with_injected_transcoder(tmp_path: Path) -> None:
+    src = tmp_path / "download" / "tune.wav"
+    src.parent.mkdir()
+    src.write_bytes(b"RIFFWAVE")
+    settings = _settings(tmp_path / "lib")
+
+    def fake_transcoder(s: Path, d: Path) -> None:
+        d.write_bytes(b"FLACDATA")  # pretend ffmpeg produced a FLAC
+
+    result = ingest_path(
+        src,
+        settings=settings,
+        reader=_fake_reader(TrackMeta(artist="A", title="B", format="flac")),
+        transcoder=fake_transcoder,
+    )
+    assert result.transcoded is True
+    assert result.path.suffix == ".flac"
+    assert result.path.read_bytes() == b"FLACDATA"
+    assert not src.exists()
+
+
+# --------------------------------------------------------------------------- #
+# Dedup
+# --------------------------------------------------------------------------- #
+
+
+def _add_file_track(db: Database, root: Path, name: str, content: bytes, *, artist: str,
+                    title: str, fmt: str) -> int:
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return db.upsert_track(
+        content_hash=hash_file(path),
+        filepath=str(path),
+        artist=artist,
+        title=title,
+        format=fmt,
+    )
+
+
+def test_dedup_keeps_flac_over_mp3(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    lib = tmp_path / "lib"
+    mp3 = _add_file_track(db, lib, "a.mp3", b"mp3", artist="Bicep", title="Glue", fmt="mp3")
+    flac = _add_file_track(db, lib, "a.flac", b"flacdata", artist="Bicep", title="Glue", fmt="flac")
+
+    result = dedup(db)
+    assert flac in result.kept
+    assert mp3 in result.removed
+    assert db.get_track(mp3) is None  # row removed
+    assert not (lib / "a.mp3").exists()  # file removed
+    assert (lib / "a.flac").exists()  # keeper untouched
+
+
+def test_dedup_leaves_distinct_tracks_alone(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    lib = tmp_path / "lib"
+    a = _add_file_track(db, lib, "a.flac", b"a", artist="Bicep", title="Glue", fmt="flac")
+    b = _add_file_track(db, lib, "b.flac", b"b", artist="Bicep", title="Apricots", fmt="flac")
+    result = dedup(db)
+    assert set(result.kept) == {a, b}
+    assert result.removed == []
+
+
+def test_dedup_remix_not_collapsed(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    lib = tmp_path / "lib"
+    orig = _add_file_track(db, lib, "o.flac", b"o", artist="Bicep", title="Glue", fmt="flac")
+    remix = _add_file_track(
+        db, lib, "r.flac", b"r", artist="Bicep", title="Glue (Disclosure Remix)", fmt="flac"
+    )
+    result = dedup(db)
+    assert set(result.kept) == {orig, remix}
+
+
+def test_dedup_dry_run_changes_nothing(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    lib = tmp_path / "lib"
+    _add_file_track(db, lib, "a.mp3", b"mp3", artist="X", title="Y", fmt="mp3")
+    _add_file_track(db, lib, "a.flac", b"flac", artist="X", title="Y", fmt="flac")
+    result = dedup(db, dry_run=True)
+    assert len(result.removed) == 1
+    assert result.files_deleted == []
+    assert db.conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 2
+
+
+# --------------------------------------------------------------------------- #
+# Real ffmpeg transcode (heavy native dep — opt-in via -m native)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.native
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
+def test_real_ffmpeg_transcode_produces_flac(tmp_path: Path) -> None:
+    import numpy as np
+    import soundfile as sf
+
+    from selecta.library import ffmpeg_transcode_to_flac
+
+    # Synthetic clip: 1s of a 220 Hz tone. NEVER real/copyrighted audio.
+    sr = 22050
+    t = np.linspace(0, 1.0, sr, endpoint=False)
+    samples = (0.2 * np.sin(2 * np.pi * 220 * t)).astype("float32")
+    wav = tmp_path / "tone.wav"
+    sf.write(wav, samples, sr)
+
+    flac = tmp_path / "tone.flac"
+    ffmpeg_transcode_to_flac(wav, flac)
+    assert flac.exists() and flac.stat().st_size > 0
+    # The FLAC must be readable and carry the audio.
+    data, rate = sf.read(flac)
+    assert rate == sr and len(data) == sr
