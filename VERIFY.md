@@ -45,14 +45,14 @@ binary `mood_*` heads.
       (non-commercial) — recorded in `THIRD_PARTY.md`. Confirm this is acceptable
       for your use before any commercial deployment.
 
-## Licenses (`THIRD_PARTY.md`)
+## Licenses (`THIRD_PARTY.md`) — ✅ verified 2026-06
 
-Confirm each entry marked *(verify)*:
-
-- [ ] sldl / slsk-batchdl / sockseek license (drives our copyleft posture).
-- [ ] keyfinder-cli + libKeyFinder license.
-- [ ] mutagen license (GPL-2.0-or-later assumed).
-- [ ] spotipy license (MIT assumed).
+- [x] sockseek (formerly slsk-batchdl) — **AGPL-3.0** (was assumed GPL-3.0;
+      subprocess aggregation, so no reach into our code regardless).
+- [x] keyfinder-cli (`evanpurkhiser/keyfinder-cli`) — **GPL-3.0**;
+      libKeyFinder (`mixxxdj/libkeyfinder`) — **GPL-3.0**.
+- [x] mutagen — **GPL-2.0-or-later** (confirmed via package metadata, 1.47.0).
+- [x] spotipy — **MIT** (confirmed via package metadata, 2.26.0).
 
 ## v0.2 secrets
 
