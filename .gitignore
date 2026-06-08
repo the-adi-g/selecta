@@ -1,0 +1,32 @@
+# Secrets — never commit (PRD §12). Only the example template is tracked.
+.env
+.env.*
+!.env.example
+
+# Runtime state: downloaded sldl binary, the library/data, SQLite db, model cache
+data/
+bin/
+*.db
+*.sqlite
+*.sqlite3
+models/
+.cache/
+
+# Python build/runtime artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# OS / editor cruft
+.DS_Store
+*.swp
