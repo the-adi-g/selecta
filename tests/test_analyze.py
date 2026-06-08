@@ -1,0 +1,234 @@
+"""Phase 5: Camelot conversion, energy formula, backends, and orchestration.
+
+Essentia is not required for the core suite — the heavy backend is exercised
+only by an opt-in ``native`` test when the library happens to be installed.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+from selecta.analyze import (
+    Analyzer,
+    HighLevel,
+    KeyResult,
+    analyze_tracks,
+    camelot_for_key,
+    compute_energy,
+)
+from selecta.analyze.keyfinder_backend import KeyfinderCliKey, KeyfinderError
+from selecta.db import Database, TrackStatus
+from selecta.models_cache import ModelCacheError, ModelSpec, ensure_model
+
+# --------------------------------------------------------------------------- #
+# Camelot conversion
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("C", "8B"),
+        ("C major", "8B"),
+        ("Am", "8A"),
+        ("A minor", "8A"),
+        ("F#m", "11A"),
+        ("Gb", "2B"),  # enharmonic of F#
+        ("Bbm", "3A"),  # Bb -> A#
+        ("C# minor", "12A"),
+        ("Dm", "7A"),
+        ("Eb", "5B"),  # Eb -> D#
+    ],
+)
+def test_camelot_known_keys(text: str, expected: str) -> None:
+    assert camelot_for_key(text) == expected
+
+
+def test_camelot_enharmonic_equivalence() -> None:
+    # Different backends spell the same pitch differently; both must agree.
+    assert camelot_for_key("Gb") == camelot_for_key("F#")
+    assert camelot_for_key("Bbm") == camelot_for_key("A#m")
+
+
+@pytest.mark.parametrize("garbage", ["", "  ", "H", "not a key", "Zminor"])
+def test_camelot_rejects_garbage(garbage: str) -> None:
+    assert camelot_for_key(garbage) is None
+
+
+# --------------------------------------------------------------------------- #
+# Energy formula
+# --------------------------------------------------------------------------- #
+
+
+def test_energy_bounds() -> None:
+    assert compute_energy(loudness_db=-60.0) == 1
+    assert compute_energy(loudness_db=0.0) == 10
+    assert compute_energy() == 1  # no inputs -> floor
+
+
+def test_energy_is_in_range_for_mixed_inputs() -> None:
+    e = compute_energy(loudness_db=-12.0, danceability=0.7, spectral_centroid_hz=3000.0)
+    assert 1 <= e <= 10
+
+
+def test_energy_renormalizes_missing_components() -> None:
+    # danceability alone at 1.0 should still reach the top of the scale.
+    assert compute_energy(danceability=1.0) == 10
+
+
+# --------------------------------------------------------------------------- #
+# keyfinder-cli backend (subprocess mocked)
+# --------------------------------------------------------------------------- #
+
+
+def test_keyfinder_parses_and_converts() -> None:
+    backend = KeyfinderCliKey(runner=lambda _argv: "Am\n")
+    result = backend.key(Path("/x.flac"))
+    assert result.key == "Am"
+    assert result.camelot == "8A"
+
+
+def test_keyfinder_empty_output_raises() -> None:
+    backend = KeyfinderCliKey(runner=lambda _argv: "\n")
+    with pytest.raises(KeyfinderError):
+        backend.key(Path("/x.flac"))
+
+
+def test_keyfinder_process_error_raises() -> None:
+    def boom(_argv: list[str]) -> str:
+        raise OSError("not found")
+
+    with pytest.raises(KeyfinderError):
+        KeyfinderCliKey(runner=boom).key(Path("/x.flac"))
+
+
+# --------------------------------------------------------------------------- #
+# Composed analyzer + orchestration (stub backends)
+# --------------------------------------------------------------------------- #
+
+
+class _StubTempo:
+    def __init__(self, bpm: float = 128.0) -> None:
+        self._bpm = bpm
+
+    def tempo(self, path: Path) -> float:
+        return self._bpm
+
+
+class _StubKey:
+    def key(self, path: Path) -> KeyResult:
+        return KeyResult(key="Am", camelot="8A")
+
+
+class _StubHigh:
+    def high_level(self, path: Path) -> HighLevel:
+        return HighLevel(genre="house", mood="energetic", danceability=0.8, energy=7)
+
+
+def _stub_analyzer(version: str = "1") -> Analyzer:
+    return Analyzer(version=version, tempo=_StubTempo(), key=_StubKey(), high_level=_StubHigh())
+
+
+def test_analyzer_composes_all_fields() -> None:
+    result = _stub_analyzer().analyze(Path("/x.flac"))
+    assert result.bpm == 128.0
+    assert result.camelot == "8A"
+    assert result.genre == "house" and result.energy == 7
+
+
+def test_analyzer_disabled_feature_is_none() -> None:
+    analyzer = Analyzer(version="1", tempo=_StubTempo(), key=None, high_level=None)
+    result = analyzer.analyze(Path("/x.flac"))
+    assert result.bpm == 128.0
+    assert result.key is None and result.genre is None
+
+
+def test_analyze_tracks_writes_and_transitions(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    tid = db.upsert_track(content_hash="h", filepath=str(tmp_path / "a.flac"))
+    summary = analyze_tracks(db, _stub_analyzer())
+    assert summary.analyzed == 1 and summary.failed == 0
+    track = db.get_track(tid)
+    assert track is not None and track.status == TrackStatus.ANALYZED.value
+    analysis = db.get_analysis(tid)
+    assert analysis is not None and analysis.bpm == 128.0 and analysis.camelot == "8A"
+
+
+def test_analyze_tracks_skips_up_to_date(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    db.upsert_track(content_hash="h", filepath=str(tmp_path / "a.flac"))
+    analyze_tracks(db, _stub_analyzer(version="1"))
+    again = analyze_tracks(db, _stub_analyzer(version="1"))
+    assert again.analyzed == 0  # nothing stale
+
+
+def test_analyze_tracks_reruns_on_version_bump(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    db.upsert_track(content_hash="h", filepath=str(tmp_path / "a.flac"))
+    analyze_tracks(db, _stub_analyzer(version="1"))
+    bumped = analyze_tracks(db, _stub_analyzer(version="2"))
+    assert bumped.analyzed == 1
+
+
+def test_analyze_tracks_records_failures(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    good = db.upsert_track(content_hash="g", filepath=str(tmp_path / "g.flac"))
+    bad = db.upsert_track(content_hash="b", filepath=str(tmp_path / "b.flac"))
+
+    class _FlakyTempo:
+        def tempo(self, path: Path) -> float:
+            if "b.flac" in str(path):
+                raise RuntimeError("decode error")
+            return 120.0
+
+    analyzer = Analyzer(version="1", tempo=_FlakyTempo())
+    summary = analyze_tracks(db, analyzer)
+    assert summary.analyzed == 1 and summary.failed == 1
+    assert db.get_track(good).status == TrackStatus.ANALYZED.value  # type: ignore[union-attr]
+    assert db.get_track(bad).status == TrackStatus.DOWNLOADED.value  # type: ignore[union-attr]
+
+
+# --------------------------------------------------------------------------- #
+# Model cache (download mocked)
+# --------------------------------------------------------------------------- #
+
+
+def _spec(sha: str = "") -> ModelSpec:
+    return ModelSpec(name="m", filename="m.pb", url="https://example/m.pb", sha256=sha)
+
+
+def test_ensure_model_downloads_and_caches(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    def fetch(url: str) -> bytes:
+        calls.append(url)
+        return b"MODELDATA"
+
+    path = ensure_model(tmp_path, _spec(), fetch=fetch)
+    assert path.read_bytes() == b"MODELDATA"
+    ensure_model(tmp_path, _spec(), fetch=fetch)  # cached
+    assert len(calls) == 1
+
+
+def test_ensure_model_checksum_mismatch_raises(tmp_path: Path) -> None:
+    with pytest.raises(ModelCacheError):
+        ensure_model(tmp_path, _spec(sha="0" * 64), fetch=lambda _u: b"X")
+
+
+# --------------------------------------------------------------------------- #
+# Real Essentia on a synthetic clip (opt-in; skipped unless installed)
+# --------------------------------------------------------------------------- #
+
+_HAS_ESSENTIA = importlib.util.find_spec("essentia") is not None
+
+
+@pytest.mark.native
+@pytest.mark.skipif(not _HAS_ESSENTIA, reason="essentia-tensorflow not installed")
+def test_essentia_tempo_on_synthetic_clip(synthetic_clip: Path) -> None:
+    from selecta.analyze.essentia_backend import EssentiaTempo
+
+    bpm = EssentiaTempo().tempo(synthetic_clip)
+    assert bpm > 0  # plausible range only — never an exact value
