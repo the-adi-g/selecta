@@ -1,8 +1,36 @@
 # selecta
 
-A command-line tool that automates a DJ's music-collection pipeline — from a
-Spotify playlist (or a loose `artist - title` query) all the way to **correctly
-tagged files ready for rekordbox**, with minimal manual steps.
+> Turn Spotify playlists (or loose `artist - title` queries) into a clean,
+> analyzed, **rekordbox-ready** music library — automatically.
+
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
+![Platform: Linux | macOS](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey.svg)
+
+`selecta` is a command-line tool that automates a DJ's collection pipeline. You
+point it at playlists or track names; it downloads them from Soulseek,
+deduplicates and organizes them, analyzes BPM / key / energy / genre / mood
+locally, and writes those values into the file tags rekordbox reads. The only
+manual step is the final rekordbox import.
+
+It runs unattended on a timer, keeps its state in a local SQLite database, and is
+**idempotent** — re-running never repeats work that's already done.
+
+## Features
+
+- 🎵 **Source from Spotify or plain text** — a playlist URL or an `artist - title` query.
+- ⬇️ **Soulseek downloads** via the external `sldl` tool, which is auto-installed on first use.
+- 🧹 **Smart library** — content-hash dedup, prefer-lossless, optional WAV → FLAC.
+- 🔬 **Local analysis** — BPM, musical key → **Camelot**, energy, genre, and mood
+  (Essentia + `keyfinder-cli`, behind pluggable backends). No Spotify audio features.
+- 🏷️ **rekordbox-ready tags** — format-aware writing (MP3/FLAC/M4A) into the exact
+  fields rekordbox exposes as sortable columns.
+- ♻️ **Idempotent & resumable** — content-hash keyed; safe to re-run any time.
+- ⏱️ **Unattended** — ships systemd/launchd units and a Docker image.
+- 🤖 **On-the-go ingestion (v0.2)** — watched playlists, a Telegram bot, and an
+  optional provider-neutral LLM to resolve messy requests.
+
+## How it works
 
 ```
 Spotify playlists / loose queries
@@ -23,79 +51,54 @@ Spotify playlists / loose queries
   tagged library on disk  ──►  (manual)  rekordbox import + "reload tags"
 ```
 
-Everything above the manual step runs unattended on a timer. State lives in a
-local SQLite database; configuration is layered (defaults → YAML → secrets →
-passthrough). **Linux-first**, macOS supported.
+Configuration is layered: built-in defaults → `settings.yaml` / `watchlist.yaml`
+→ `.env` secrets → raw `sldl` passthrough. **Linux-first, macOS supported.**
 
-> **Status:** v0.1 in development. See [`PRD.md`](PRD.md) for the full spec and
-> the phased build plan, and [`CLAUDE.md`](CLAUDE.md) for the working rules.
+## Quick start
 
----
+### Docker (clone and run)
 
-## Assumptions
-
-(Per PRD §3 — recorded here; if any proves false, the stated default applies.)
-
-1. **Python 3.11+** runtime.
-2. You supply your own **Soulseek account** (a dedicated one is recommended) and
-   optionally **Spotify API credentials** for playlist reading. These go in
-   `.env`, never committed.
-3. **rekordbox runs on a separate machine** (macOS/Windows). selecta only
-   produces tagged files; moving them to that machine is your choice
-   (shared folder, Syncthing, external SSD).
-4. **ffmpeg** is available (bundled in Docker; checked by `doctor` natively).
-5. The legality of downloading any given track is **your responsibility**. This
-   is a general-purpose downloader/organiser — be a good Soulseek citizen.
-
----
-
-## Prerequisites
-
-| Dependency | Role | How it's provided |
-|---|---|---|
-| `sldl` (slsk-batchdl / "sockseek") | Soulseek downloader | **Auto-downloaded** into the data dir's `bin/`, pinned release; bundled in Docker |
-| `ffmpeg` | decode + WAV→FLAC | Docker bundles it; native via apt/brew; `doctor` checks |
-| `keyfinder-cli` (+ libKeyFinder) | key detection | Docker bundles it; native: `brew install keyfinder-cli` (macOS) or build from [source](https://github.com/evanpurkhiser/keyfinder-cli) (not in apt); optional (falls back to Essentia) |
-| Essentia models | genre / mood / danceability | **Auto-fetched** on first analyze, checksum-verified, cached |
-| Spotify app (optional) | playlist reading | Create an app, put ID/secret in `.env` |
-| Soulseek account | downloads | Your creds in `.env` |
-| rekordbox | final library (manual) | You install it on macOS/Windows |
-
----
-
-## Install & run
-
-### Docker (the "clone and run" path)
-
-> The image is **large** — `essentia-tensorflow` pulls in TensorFlow.
+> The image is large — `essentia-tensorflow` pulls in TensorFlow.
 
 ```bash
-git clone <this repo> && cd music-downloader/docker
+git clone https://github.com/the-adi-g/selecta.git && cd selecta/docker
 cp .env.example .env            # fill in SLSK_USER / SLSK_PASS (+ Spotify, optional)
-mkdir -p config data
-#   put a watchlist.yaml in ./config (or run `selecta init` in the container)
+mkdir -p config data            # put a watchlist.yaml in ./config, or run `selecta init`
 docker compose run --rm selecta run
 ```
 
-`./config` and `./data` are mounted; the db, sldl binary, model cache, and the
-library all persist under `./data`.
+`./config` and `./data` are mounted; the database, `sldl` binary, model cache,
+and the library all persist under `./data`.
 
 ### Native (uv / pip)
 
 ```bash
 uv venv && source .venv/bin/activate
-uv pip install -e '.[analysis,spotify]'   # omit extras for a lighter dev install
-sudo apt install ffmpeg                     # macOS: brew install ffmpeg
-# keyfinder-cli is optional (key detection): brew install keyfinder-cli on macOS,
-# or build from https://github.com/evanpurkhiser/keyfinder-cli — it's not in apt.
-# Without it, set analysis.key_backend: essentia.
+uv pip install -e '.[analysis,spotify]'   # omit extras for a lighter install
+sudo apt install ffmpeg                    # macOS: brew install ffmpeg
+
 selecta init        # interactive setup → settings.yaml, watchlist.yaml, .env
-selecta doctor      # verify the environment (must be green)
+selecta doctor      # verify the environment (should be all-green)
 selecta add "https://open.spotify.com/playlist/..."
 selecta run         # sync → dedup → analyze → tag
 ```
 
----
+`keyfinder-cli` (key detection) is optional and not in apt — install it via
+`brew install keyfinder-cli` (macOS) or [from source](https://github.com/evanpurkhiser/keyfinder-cli),
+or set `analysis.key_backend: essentia` to use Essentia instead.
+
+### Prerequisites
+
+| Dependency | Role | How it's provided |
+|---|---|---|
+| `sldl` (a.k.a. `sockseek`) | Soulseek downloader | **Auto-downloaded** (pinned release) into `<data>/bin/`; bundled in Docker |
+| `ffmpeg` | decode + WAV→FLAC | apt/brew; bundled in Docker; checked by `doctor` |
+| Essentia (`[analysis]` extra) | BPM, genre, mood, danceability, energy | `pip install 'selecta[analysis]'`; bundled in Docker |
+| `keyfinder-cli` | key → Camelot (optional) | brew / source; falls back to Essentia |
+| Essentia models | genre / mood / danceability | **Auto-fetched** on first analyze, checksum-verified, cached |
+| Soulseek account | downloads | Your credentials in `.env` (a dedicated account is recommended) |
+| Spotify app (optional) | playlist reading only | Create an app, put ID/secret in `.env` |
+| rekordbox | final library (manual) | You install it on macOS/Windows |
 
 ## CLI reference
 
@@ -115,52 +118,44 @@ selecta run         # sync → dedup → analyze → tag
 
 Global flags: `--config <dir>`, `--data <dir>`, `--dry-run`, `--verbose`, `--log-file`.
 
-See [`docs/configuration.md`](docs/configuration.md) for every setting, and
-[`docs/analysis.md`](docs/analysis.md) for the energy formula and genre/mood
-vocabulary.
-
-## On-the-go ingestion (v0.2)
-
-Keep the crate filling automatically via two outbound-only channels into one
-shared queue: **watched Spotify playlists** (polled on every run) and a
-**Telegram bot** (`selecta listen`) you can forward links to. An **optional LLM
-agent** resolves messy requests — and it's provider-neutral (OpenAI, OpenRouter,
-Groq, or a local Ollama/LM Studio), so you can use any LLM. Full guide:
-[`docs/ingestion.md`](docs/ingestion.md).
-
----
-
-## rekordbox: one-time setup + manual import
-
-selecta's job ends at tagged files. To get rekordbox to **trust** those tags
-(rather than re-analysing): in *Preferences*, enable importing key from file
-tags and disable rekordbox's own key analysis, import the folder, then
-**"reload tags"**. Full steps in [`docs/rekordbox.md`](docs/rekordbox.md).
-
----
-
 ## Scheduling
 
-Run unattended via the units in [`deploy/`](deploy/):
+Run unattended via the units in [`deploy/`](deploy/): **systemd**
+(`selecta.service` + `selecta.timer`) on Linux, or **launchd**
+(`com.selecta.run.plist`) on macOS. Or set `schedule.mode: timer` and run the
+Docker path on a host timer. Because every command is idempotent, a scheduled
+run that finds nothing new does nothing.
 
-- **systemd** (Linux): install `selecta.service` + `selecta.timer` as user units.
-- **launchd** (macOS): install `com.selecta.run.plist` as a LaunchAgent.
+## rekordbox
 
-Or set `schedule.mode: timer` and use the Docker path on a host timer. Because
-every command is **idempotent**, a re-run that finds nothing new does nothing.
+selecta's job ends at tagged files — rekordbox has no headless import API. To get
+rekordbox to **trust** those tags instead of re-analysing: disable its own key
+analysis (or set it to read from tags), import the folder, then **Reload Tags**.
+Full steps and the field mapping are in [`docs/rekordbox.md`](docs/rekordbox.md).
 
----
+## Documentation
 
-## Troubleshooting
+| Guide | Contents |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | Module layout and data flow |
+| [docs/configuration.md](docs/configuration.md) | Every setting, the config layering, and secrets |
+| [docs/analysis.md](docs/analysis.md) | Backends, the energy formula, and the genre/mood vocabulary |
+| [docs/rekordbox.md](docs/rekordbox.md) | Tag-field mapping + the manual import workflow |
+| [docs/ingestion.md](docs/ingestion.md) | v0.2 on-the-go ingestion (watched playlists, Telegram, LLM) |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Common problems and their fixes |
 
-- **`doctor` says ffmpeg missing** → `sudo apt install ffmpeg` (or `brew install ffmpeg`).
-- **No key on tracks** → install `keyfinder-cli`, or set `analysis.key_backend: essentia`.
-- **`analyze` errors about Essentia** → `pip install 'selecta[analysis]'` (heavy).
-- **Spotify 403 on audio features** → expected; selecta never calls audio-features
-  (deprecated Nov 2024). It reads playlist *listings* only.
-- **WAV files have no tags** → they're transcoded to FLAC on ingest (default on).
+## Development
 
----
+```bash
+ruff check .        # lint        (just lint)
+mypy src            # type-check  (just typecheck)
+pytest -m "not native"   # fast suite (just test)
+pytest                   # full suite incl. heavy native deps (just test-all)
+```
+
+Tests never touch the network or use real audio — synthetic clips are generated
+at runtime. See [`PRD.md`](PRD.md) for the full spec and [`CLAUDE.md`](CLAUDE.md)
+for the working rules.
 
 ## Legal & licensing
 
@@ -168,15 +163,10 @@ selecta is licensed under **AGPL-3.0-or-later** (see [`LICENSE`](LICENSE)) becau
 Essentia is imported as a library and its copyleft reaches this code. Tools that
 are merely *invoked as subprocesses* (`sldl`, `keyfinder-cli`) are aggregation,
 not linking. Every dependency and its license is recorded in
-[`THIRD_PARTY.md`](THIRD_PARTY.md).
+[`THIRD_PARTY.md`](THIRD_PARTY.md). The Essentia models are CC BY-NC-SA 4.0
+(non-commercial) — fine for personal use; check before any commercial deployment.
 
-**On downloading:** the legality of downloading any particular track is your
-responsibility. selecta is a general-purpose downloader/organiser; it does not
+**On downloading:** the legality of downloading any particular track is **your
+responsibility**. selecta is a general-purpose downloader/organiser; it does not
 circumvent DRM (Spotify is read only for track *listings*) and never shares your
 files. Use a dedicated Soulseek account and be considerate of the network.
-
-### License header convention
-
-The repository-level `LICENSE` governs all files. Non-trivial modules carry a
-single SPDX line — `# SPDX-License-Identifier: AGPL-3.0-or-later` — rather than a
-full header block.
