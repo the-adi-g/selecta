@@ -36,6 +36,12 @@ def test_systemd_units_exist() -> None:
     assert "OnUnitActiveSec" in timer
 
 
+def test_telegram_listener_unit_exists() -> None:
+    unit = (ROOT / "deploy" / "selecta-listen.service").read_text()
+    assert "selecta listen" in unit
+    assert "Restart=on-failure" in unit  # the listener should stay up
+
+
 def test_launchd_plist_is_valid() -> None:
     data = plistlib.loads((ROOT / "deploy" / "com.selecta.run.plist").read_bytes())
     assert data["Label"] == "com.selecta.run"

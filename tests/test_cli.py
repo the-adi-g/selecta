@@ -180,6 +180,13 @@ def test_run_dry_run_chains_steps(env: tuple[Path, Path, list[str]]) -> None:
     assert "would" in result.output.lower()  # dry-run plans, doesn't act
 
 
+def test_listen_without_token_is_friendly(env: tuple[Path, Path, list[str]]) -> None:
+    _config, _data, flags = env
+    result = runner.invoke(app, [*flags, "listen"])
+    assert result.exit_code == 2
+    assert "TELEGRAM_BOT_TOKEN" in result.output
+
+
 def test_version_command() -> None:
     result = runner.invoke(app, ["version"])
     assert result.exit_code == 0

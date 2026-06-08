@@ -383,6 +383,36 @@ def status(ctx: typer.Context) -> None:
         console.print("No sync runs yet.")
 
 
+@app.command()
+def listen(ctx: typer.Context) -> None:
+    """Run the Telegram listener: enqueue tracks sent to your bot (v0.2)."""
+    from selecta.telegram import HttpTelegramClient, parse_allowlist, run_listener
+
+    app_ctx = _ctx(ctx)
+    secrets = load_secrets(app_ctx.paths.env_file)
+    if not secrets.telegram_bot_token:
+        console.print(
+            "[yellow]No Telegram bot token.[/yellow] Set TELEGRAM_BOT_TOKEN in "
+            f"{app_ctx.paths.env_file} (talk to @BotFather to create a bot)."
+        )
+        raise typer.Exit(code=2)
+    allowed = parse_allowlist(secrets.telegram_allowed_chat_ids)
+    if not allowed:
+        console.print(
+            "[yellow]Warning:[/yellow] TELEGRAM_ALLOWED_CHAT_IDS is empty — the bot would "
+            "answer anyone. Set your chat ID(s) before exposing the token."
+        )
+        raise typer.Exit(code=2)
+
+    client = HttpTelegramClient(secrets.telegram_bot_token)
+    console.print(f"[green]Listening[/green] for {len(allowed)} allowed chat(s). Ctrl-C to stop.")
+    try:
+        with _open_db(app_ctx) as db:
+            run_listener(db, client, allowed_chats=allowed)
+    except KeyboardInterrupt:
+        console.print("\nStopped.")
+
+
 @app.command(name="run")
 def run_all(ctx: typer.Context) -> None:
     """Chain sync → poll → drain → dedup → analyze → tag (the scheduler's entrypoint)."""
