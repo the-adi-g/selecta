@@ -280,6 +280,28 @@ class Database:
         row = self.conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
         return _to_track(row)
 
+    def update_track_file(
+        self, track_id: int, *, filepath: str, content_hash: str, format: str | None
+    ) -> bool:
+        """Update a track's file location/hash after ingest (e.g. WAV→FLAC).
+
+        Returns ``True`` on success. If the new ``content_hash`` collides with
+        another track (the same content is already ingested), this row is a
+        duplicate: it is deleted and ``False`` is returned.
+        """
+        try:
+            self.conn.execute(
+                "UPDATE tracks SET filepath = ?, content_hash = ?, format = ? WHERE id = ?",
+                (filepath, content_hash, format, track_id),
+            )
+            self.conn.commit()
+            return True
+        except sqlite3.IntegrityError:
+            self.conn.rollback()
+            self.conn.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
+            self.conn.commit()
+            return False
+
     def get_track_by_hash(self, content_hash: str) -> Track | None:
         row = self.conn.execute(
             "SELECT * FROM tracks WHERE content_hash = ?", (content_hash,)

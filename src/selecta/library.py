@@ -24,16 +24,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from selecta.config import Settings
-from selecta.db import Database, Track
+from selecta.db import Database, Track, TrackStatus
 from selecta.hashing import hash_file
 
 __all__ = [
     "DedupResult",
     "Ingested",
+    "IngestSummary",
     "TrackMeta",
     "Transcoder",
     "dedup",
     "ingest_path",
+    "ingest_tracks",
     "normalize_track_key",
     "quality_rank",
     "read_metadata",
@@ -243,6 +245,74 @@ def ingest_path(
         meta=meta,
         transcoded=transcoded,
     )
+
+
+@dataclass
+class IngestSummary:
+    ingested: int = 0
+    deduped: int = 0  # collapsed because the content was already present
+    failed: int = 0
+    failures: list[tuple[int, str]] = field(default_factory=list)
+
+
+def ingest_tracks(
+    db: Database,
+    settings: Settings,
+    *,
+    reader: Callable[[Path], TrackMeta] = read_metadata,
+    transcoder: Transcoder = ffmpeg_transcode_to_flac,
+) -> IngestSummary:
+    """Organize freshly-downloaded tracks into the canonical library.
+
+    For each ``downloaded`` track: transcode WAV→FLAC (if enabled), lay it out
+    per ``name_format``, and update its DB row with the new path/hash/format.
+    Idempotent — a file already at its canonical location is left in place.
+    """
+    summary = IngestSummary()
+    for track in db.tracks_by_status(TrackStatus.DOWNLOADED):
+        src = Path(track.filepath)
+        if not src.exists():
+            summary.failed += 1
+            summary.failures.append((track.id, "file missing"))
+            continue
+        # Prefer the metadata sync already captured (from the index) over a
+        # filename guess, falling back to file tags for anything missing.
+        hinted = _hinted_reader(reader, track)
+        try:
+            ingested = ingest_path(src, settings=settings, reader=hinted, transcoder=transcoder)
+        except (OSError, RuntimeError) as exc:  # ffmpeg/move failures must not abort the batch
+            summary.failed += 1
+            summary.failures.append((track.id, str(exc)))
+            continue
+        kept = db.update_track_file(
+            track.id,
+            filepath=str(ingested.path),
+            content_hash=ingested.content_hash,
+            format=ingested.path.suffix.lstrip(".").lower() or None,
+        )
+        if kept:
+            summary.ingested += 1
+        else:
+            summary.deduped += 1
+    return summary
+
+
+def _hinted_reader(
+    reader: Callable[[Path], TrackMeta], track: Track
+) -> Callable[[Path], TrackMeta]:
+    def _read(path: Path) -> TrackMeta:
+        meta = reader(path)
+        # The sync-recorded values (from the playlist/index) are authoritative;
+        # fall back to file tags / filename only for fields sync didn't capture.
+        return TrackMeta(
+            artist=track.artist or meta.artist,
+            title=track.title or meta.title,
+            album=track.album or meta.album,
+            format=meta.format,
+            bitrate_kbps=meta.bitrate_kbps,
+        )
+
+    return _read
 
 
 # --------------------------------------------------------------------------- #

@@ -220,6 +220,8 @@ def sync(ctx: typer.Context) -> None:
             console.print(f"[dim]would run:[/dim] {' '.join(inv.argv)}")
         return
 
+    from selecta.library import ingest_tracks
+
     binary = ensure_sldl(
         app_ctx.paths.bin_dir, release=settings.sync.sldl_release or SLDL_RELEASE
     )
@@ -233,7 +235,12 @@ def sync(ctx: typer.Context) -> None:
             output_dir=download_dir,
             work_dir=app_ctx.paths.data_dir,
         )
-    console.print(f"[green]Synced:[/green] {summary.added} added, {summary.failed} failed.")
+        # Ingest organizes downloads into the library (WAV→FLAC, name_format).
+        ingested = ingest_tracks(db, settings)
+    console.print(
+        f"[green]Synced:[/green] {summary.added} added, {summary.failed} failed; "
+        f"ingested {ingested.ingested} (deduped {ingested.deduped})."
+    )
 
 
 @app.command()
