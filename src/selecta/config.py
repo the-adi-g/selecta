@@ -147,6 +147,24 @@ class TaggingSettings(_Strict):
     mood_vocab: dict[str, str] = Field(default_factory=dict)
 
 
+class AgentSettings(_Strict):
+    """Optional LLM front-end for fuzzy ingest resolution (v0.2, PRD §15.5).
+
+    Off by default and **provider-neutral**: it speaks the OpenAI-compatible
+    ``/chat/completions`` wire format, so any provider or local runtime works by
+    pointing ``base_url`` at it (OpenAI, OpenRouter, Groq, Together, a local
+    Ollama/LM Studio, vLLM, …). The deterministic parser is always the fallback,
+    so the pipeline works with the agent disabled.
+    """
+
+    enabled: bool = False
+    base_url: str = Field(
+        "https://api.openai.com/v1",
+        description="OpenAI-compatible API base. e.g. http://localhost:11434/v1 for Ollama.",
+    )
+    model: str = Field("gpt-4o-mini", description="Model name as your provider expects it.")
+
+
 class Settings(_Strict):
     """The full non-secret settings graph (defaults are DJ-friendly)."""
 
@@ -155,6 +173,7 @@ class Settings(_Strict):
     analysis: AnalysisSettings = Field(default_factory=AnalysisSettings)
     schedule: ScheduleSettings = Field(default_factory=ScheduleSettings)
     tagging: TaggingSettings = Field(default_factory=TaggingSettings)
+    agent: AgentSettings = Field(default_factory=AgentSettings)
 
 
 # --------------------------------------------------------------------------- #
@@ -202,6 +221,9 @@ class Secrets(BaseSettings):
     # v0.2 on-the-go ingestion (PRD §15.6) — declared now so .env.example is complete.
     telegram_bot_token: str | None = None
     telegram_allowed_chat_ids: str | None = None
+    # Optional LLM agent (PRD §15.5); only used when settings.agent.enabled.
+    # Generic key for any OpenAI-compatible provider (blank for keyless local LLMs).
+    llm_api_key: str | None = None
 
 
 # --------------------------------------------------------------------------- #

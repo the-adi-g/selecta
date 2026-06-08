@@ -245,13 +245,19 @@ def enqueue(
     ] = "cli",
 ) -> None:
     """Add a single track request to the ingestion queue (v0.2)."""
-    from selecta.ingest import enqueue as do_enqueue
+    from selecta.agent import build_resolver, resolve_and_enqueue
 
     app_ctx = _ctx(ctx)
+    settings = _settings(app_ctx)
+    secrets = load_secrets(app_ctx.paths.env_file)
+    resolver = build_resolver(settings, api_key=secrets.llm_api_key)
     with _open_db(app_ctx) as db:
-        result = do_enqueue(db, source, channel=from_channel)
+        result, resolved = resolve_and_enqueue(db, source, resolver=resolver, channel=from_channel)
     if result.outcome == "duplicate":
         console.print(f"[yellow]Already have it[/yellow] — skipped the search for {source!r}.")
+    elif resolved is not None and resolved.title:
+        who = f"{resolved.artist} - {resolved.title}" if resolved.artist else resolved.title
+        console.print(f"[green]Queued[/green] (read as: {who}). Downloads on the next run.")
     else:
         console.print(f"[green]Queued[/green] {source!r}. It'll download on the next run.")
 
@@ -404,11 +410,18 @@ def listen(ctx: typer.Context) -> None:
         )
         raise typer.Exit(code=2)
 
+    from selecta.agent import build_resolver
+
+    settings = _settings(app_ctx)
+    resolver = build_resolver(settings, api_key=secrets.llm_api_key)
     client = HttpTelegramClient(secrets.telegram_bot_token)
-    console.print(f"[green]Listening[/green] for {len(allowed)} allowed chat(s). Ctrl-C to stop.")
+    extra = " (LLM resolver on)" if resolver is not None else ""
+    console.print(
+        f"[green]Listening[/green] for {len(allowed)} allowed chat(s){extra}. Ctrl-C to stop."
+    )
     try:
         with _open_db(app_ctx) as db:
-            run_listener(db, client, allowed_chats=allowed)
+            run_listener(db, client, allowed_chats=allowed, resolver=resolver)
     except KeyboardInterrupt:
         console.print("\nStopped.")
 

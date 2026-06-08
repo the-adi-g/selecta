@@ -105,14 +105,25 @@ selecta run         # sync → dedup → analyze → tag
 | `dedup` | Collapse duplicates (content hash + normalized artist/title; prefer lossless). |
 | `analyze` | Compute BPM/key/Camelot/energy/genre/mood for new tracks; cache in SQLite. |
 | `tag` | Write analysis into file tags (the fields rekordbox reads). |
-| `status` | Counts by status, last sync, backlog. |
-| `run` | Chain `sync → dedup → analyze → tag` (what the scheduler calls). |
+| `status` | Counts by status, last sync, backlog, queue. |
+| `run` | Chain `sync → poll → drain → dedup → analyze → tag` (what the scheduler calls). |
+| `enqueue <url\|query>` | Add one track to the on-the-go queue (v0.2). |
+| `listen` | Run the Telegram ingestion listener (v0.2). |
 
 Global flags: `--config <dir>`, `--data <dir>`, `--dry-run`, `--verbose`, `--log-file`.
 
 See [`docs/configuration.md`](docs/configuration.md) for every setting, and
 [`docs/analysis.md`](docs/analysis.md) for the energy formula and genre/mood
 vocabulary.
+
+## On-the-go ingestion (v0.2)
+
+Keep the crate filling automatically via two outbound-only channels into one
+shared queue: **watched Spotify playlists** (polled on every run) and a
+**Telegram bot** (`selecta listen`) you can forward links to. An **optional LLM
+agent** resolves messy requests — and it's provider-neutral (OpenAI, OpenRouter,
+Groq, or a local Ollama/LM Studio), so you can use any LLM. Full guide:
+[`docs/ingestion.md`](docs/ingestion.md).
 
 ---
 

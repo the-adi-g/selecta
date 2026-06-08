@@ -44,3 +44,12 @@ tagging:
     # e.g. "liquid funk": DnB
   mood_vocab: {}
     # e.g. "party": Peak
+
+agent:
+  # Optional LLM that cleans up messy/ambiguous track requests before queuing
+  # (e.g. from the Telegram bot). OFF by default; the deterministic parser is
+  # always the fallback. Provider-neutral — any OpenAI-compatible API works.
+  enabled: false
+  base_url: https://api.openai.com/v1   # OpenRouter, Groq, or http://localhost:11434/v1 (Ollama)
+  model: gpt-4o-mini                    # whatever your provider calls it
+  # The API key (if any) goes in .env as LLM_API_KEY — never here.

@@ -18,6 +18,7 @@ __all__ = [
     "PlaylistReader",
     "SpotifyError",
     "SpotifyTrack",
+    "is_spotify_ref",
     "is_spotify_url",
     "read_playlist_tracks",
 ]
@@ -39,9 +40,15 @@ PlaylistReader = Callable[[str, Secrets], list[SpotifyTrack]]
 
 
 def is_spotify_url(source: str) -> bool:
-    """True if ``source`` looks like a Spotify playlist link/URI."""
+    """True if ``source`` looks like a Spotify *playlist* link/URI (used by polling)."""
     s = source.strip().lower()
     return "open.spotify.com/playlist/" in s or s.startswith("spotify:playlist:")
+
+
+def is_spotify_ref(source: str) -> bool:
+    """True if ``source`` is any Spotify link/URI (track, album, or playlist)."""
+    s = source.strip().lower()
+    return "open.spotify.com/" in s or s.startswith("spotify:")
 
 
 def read_playlist_tracks(url: str, secrets: Secrets) -> list[SpotifyTrack]:  # pragma: no cover

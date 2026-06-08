@@ -21,8 +21,8 @@ from typing import Protocol
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
+from selecta.agent import Resolver, resolve_and_enqueue
 from selecta.db import Database, SourceChannel
-from selecta.ingest import enqueue
 
 __all__ = [
     "HttpTelegramClient",
@@ -62,11 +62,14 @@ def parse_allowlist(raw: str | None) -> set[int]:
     return out
 
 
-def handle_message(db: Database, message: TelegramMessage) -> str | None:
+def handle_message(
+    db: Database, message: TelegramMessage, *, resolver: Resolver | None = None
+) -> str | None:
     """Process one allowlisted message; return the reply text (or ``None``).
 
     The chat-ID allowlist is enforced by :func:`run_listener` before this is
-    called. An empty/non-text message gets a usage hint.
+    called. An empty/non-text message gets a usage hint. When a ``resolver`` is
+    given (the optional agent), messy input is cleaned up before enqueuing.
     """
     text = (message.text or "").strip()
     if not text:
@@ -74,9 +77,14 @@ def handle_message(db: Database, message: TelegramMessage) -> str | None:
     if text.startswith("/"):
         return _handle_command(text)
 
-    result = enqueue(db, text, channel=SourceChannel.TELEGRAM)
+    result, resolved = resolve_and_enqueue(
+        db, text, resolver=resolver, channel=SourceChannel.TELEGRAM
+    )
     if result.outcome == "duplicate":
         return f"✅ Already in your library: {text}"
+    if resolved is not None and resolved.title:
+        who = f"{resolved.artist} - {resolved.title}" if resolved.artist else resolved.title
+        return f"🔎 Queued (read as: {who}) — I'll grab it on the next run."
     return f"🔎 Queued: {text} — I'll grab it on the next run."
 
 
@@ -98,6 +106,7 @@ def run_listener(
     client: TelegramClient,
     *,
     allowed_chats: set[int],
+    resolver: Resolver | None = None,
     long_poll_timeout: int = 30,
     should_stop: Callable[[], bool] = lambda: False,
 ) -> None:
@@ -114,7 +123,7 @@ def run_listener(
             offset = message.update_id + 1
             if allowed_chats and message.chat_id not in allowed_chats:
                 continue
-            reply = handle_message(db, message)
+            reply = handle_message(db, message, resolver=resolver)
             if reply is not None:
                 client.send_message(message.chat_id, reply)
 
