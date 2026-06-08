@@ -16,6 +16,26 @@ local analysis of the audio.
 Results are cached in SQLite keyed to the track's content hash and recomputed
 only when `analysis.analyzer_version` changes.
 
+### High-level models (two-stage)
+
+Genre, mood, and danceability share one **Discogs-EffNet** embedding model
+(`discogs-effnet-bs64`, fetched once) that turns 16 kHz audio into a 1280-d
+embedding per patch; lightweight classification heads then map the embedding to
+labels. Per-patch predictions are reduced by mean.
+
+- **Genre** — `genre_discogs400` head (400 Discogs styles). The top label is
+  `Group---Style` (e.g. `Electronic---House`); we keep the *style* token
+  (`House`), which the controlled vocabulary below then maps.
+- **Mood** — a set of binary heads (`mood_happy/party/aggressive/relaxed/sad/
+  acoustic`); the head with the highest positive probability wins and its label
+  feeds the mood vocabulary.
+- **Danceability** — `danceability` head; the danceable-class probability (0..1)
+  feeds the energy composite.
+
+All heads are fetched + checksum-verified + cached on first analyze (see
+`selecta.models_cache`). The models are **CC BY-NC-SA 4.0** (non-commercial) —
+see `THIRD_PARTY.md`.
+
 ## Camelot conversion
 
 Keys are normalized through enharmonic equivalents (Db→C#, Eb→D#, Gb→F#, Ab→G#,

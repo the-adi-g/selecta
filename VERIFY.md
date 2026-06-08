@@ -27,19 +27,23 @@ Verified against the upstream repo + release + README CLI reference (2026-06).
       `ensure_sldl(expected_sha256=…)`. Asset checksums change per release and are
       not published as a single value, so this stays opt-in.
 
-## Essentia models (`src/selecta/models_cache.py`)
+## Essentia models (`src/selecta/models_cache.py`) — ✅ wired
 
-`REQUIRED_MODELS` has placeholder URLs and empty checksums (verification skipped
-while empty). Supply real values from the Essentia MTG model zoo.
+`REQUIRED_MODELS` now holds real model-zoo URLs + SHA-256 checksums (verified by
+download, 2026-06): the shared `discogs-effnet-bs64` embedding model, the
+`genre_discogs400` head (+ its label JSON), the `danceability` head, and six
+binary `mood_*` heads.
 
-- [ ] `genre_discogs` — real `url` + `sha256`.
-- [ ] `mood` — real `url` + `sha256`.
-- [ ] `danceability` — real `url` + `sha256`.
-- [ ] Confirm the model **license** (CC BY-NC-SA / model-zoo terms) and whether
-      non-commercial restrictions affect your use (note in `THIRD_PARTY.md`).
-- [ ] Wire the actual `TensorflowPredict*` calls in
-      `analyze/essentia_backend.py::EssentiaModels` (the `_predict_*` stubs return
-      `None`).
+- [x] `genre_discogs` — real `url` + `sha256` (+ label metadata JSON).
+- [x] `mood` — real `url` + `sha256` for six binary mood heads.
+- [x] `danceability` — real `url` + `sha256`.
+- [x] Wire the actual `TensorflowPredict*` calls in
+      `analyze/essentia_backend.py::EssentiaModels` — two-stage EffNet embedding →
+      `TensorflowPredict2D` heads, reduced by mean; pure label-selection helpers
+      unit-tested, the native run gated behind `@pytest.mark.native`.
+- [x] Confirm the model **license**: Essentia MTG models are **CC BY-NC-SA 4.0**
+      (non-commercial) — recorded in `THIRD_PARTY.md`. Confirm this is acceptable
+      for your use before any commercial deployment.
 
 ## Licenses (`THIRD_PARTY.md`)
 

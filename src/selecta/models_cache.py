@@ -5,11 +5,16 @@ The MTG pretrained models (genre/mood/danceability) are **fetched at runtime**,
 checksum-verified, and cached — never committed (golden rule re: model cache).
 Network access goes through an injectable fetcher so tests stay offline.
 
+The genre/mood/danceability classifiers are *two-stage*: a shared Discogs-EffNet
+embedding model turns audio into a 1280-d embedding, and each lightweight
+classification head maps that embedding to labels. We therefore cache the
+embedding model once plus one head per feature. See
+:mod:`selecta.analyze.essentia_backend` for how they are composed.
+
 .. note::
-   The model URLs and SHA-256 checksums below are placeholders that must be
-   filled in from the Essentia model zoo before the analysis backend is usable
-   (flagged in the README). They are centralised here so updating a model is a
-   one-line change.
+   URLs + SHA-256 checksums were taken from the Essentia MTG model zoo
+   (https://essentia.upf.edu/models/) and verified by download (2026-06). The
+   models are licensed **CC BY-NC-SA 4.0** (non-commercial) — see THIRD_PARTY.md.
 """
 
 from __future__ import annotations
@@ -21,9 +26,39 @@ from urllib.request import urlopen
 
 from selecta.hashing import hash_bytes
 
-__all__ = ["ModelSpec", "ModelCacheError", "REQUIRED_MODELS", "ensure_model", "ensure_models"]
+__all__ = [
+    "EMBEDDING_MODEL",
+    "GENRE_METADATA",
+    "GENRE_MODEL",
+    "DANCEABILITY_MODEL",
+    "MOOD_MODELS",
+    "ModelSpec",
+    "ModelCacheError",
+    "REQUIRED_MODELS",
+    "ensure_model",
+    "ensure_models",
+]
 
 Fetcher = Callable[[str], bytes]
+
+_ZOO = "https://essentia.upf.edu/models"
+
+# Logical model keys (referenced by the Essentia backend).
+EMBEDDING_MODEL = "effnet_embeddings"
+GENRE_MODEL = "genre"
+GENRE_METADATA = "genre_metadata"
+DANCEABILITY_MODEL = "danceability"
+# Binary mood heads we run; the positive class of each maps onto the DJ mood
+# vocabulary in docs/analysis.md (happy→Uplifting, party/aggressive→Peak,
+# relaxed→Chill, sad→Deep, acoustic→Organic).
+MOOD_MODELS: tuple[str, ...] = (
+    "mood_happy",
+    "mood_party",
+    "mood_aggressive",
+    "mood_relaxed",
+    "mood_sad",
+    "mood_acoustic",
+)
 
 
 class ModelCacheError(RuntimeError):
@@ -35,29 +70,54 @@ class ModelSpec:
     name: str
     filename: str
     url: str
-    sha256: str  # empty string => verification skipped (placeholder; see note above)
+    sha256: str  # empty string => verification skipped
 
 
-# VERIFY: real model-zoo URLs + checksums must be supplied before analysis works.
+def _head_url(family: str, filename: str) -> str:
+    return f"{_ZOO}/classification-heads/{family}/{filename}"
+
+
+def _mood_spec(family: str, sha256: str) -> ModelSpec:
+    filename = f"{family}-discogs-effnet-1.pb"
+    return ModelSpec(name=family, filename=filename, url=_head_url(family, filename), sha256=sha256)
+
+
+# Checksums verified by download from the model zoo (2026-06).
+_MOOD_SHA = {
+    "mood_happy": "de322aee7f4da29ecbd149c86e7964bd6fabe41ca85698a0be40a39d49e88633",
+    "mood_party": "bbd773a27002978179dd6fc5ffb75b7c41e6a7e412b5c5254d51a025e5b9373e",
+    "mood_aggressive": "7705284e3a67f23f04d3f2fd75e18a82c0e70db8875b7b6f7061f2432de80858",
+    "mood_relaxed": "2c5aa6666b58fe80429a2dc677a135e9995922889b5a399af87d1c15f0ebb71d",
+    "mood_sad": "4865cba49968b6ec295db3e8af6b4a7bb506b1a646628b9f07ee9910d52df82c",
+    "mood_acoustic": "96a48d403f52fe9047214437fe396dd2f46699da765c911cd6dfbd456a20f733",
+}
+
 REQUIRED_MODELS: tuple[ModelSpec, ...] = (
     ModelSpec(
-        name="genre_discogs",
+        name=EMBEDDING_MODEL,
+        filename="discogs-effnet-bs64-1.pb",
+        url=f"{_ZOO}/feature-extractors/discogs-effnet/discogs-effnet-bs64-1.pb",
+        sha256="3ed9af50d5367c0b9c795b294b00e7599e4943244f4cbd376869f3bfc87721b1",
+    ),
+    ModelSpec(
+        name=GENRE_MODEL,
         filename="genre_discogs400-discogs-effnet-1.pb",
-        url="https://essentia.upf.edu/models/PLACEHOLDER/genre_discogs400.pb",
-        sha256="",
+        url=_head_url("genre_discogs400", "genre_discogs400-discogs-effnet-1.pb"),
+        sha256="3885ba078a35249af94b8e5e4247689afac40deca4401a4bc888daf5a579c01c",
     ),
     ModelSpec(
-        name="mood",
-        filename="mood_acoustic-discogs-effnet-1.pb",
-        url="https://essentia.upf.edu/models/PLACEHOLDER/mood_acoustic.pb",
-        sha256="",
+        name=GENRE_METADATA,
+        filename="genre_discogs400-discogs-effnet-1.json",
+        url=_head_url("genre_discogs400", "genre_discogs400-discogs-effnet-1.json"),
+        sha256="2d367319d9b782ffa10f69abf0e805b3ac4e10899025e5bdbaceda3919b243e0",
     ),
     ModelSpec(
-        name="danceability",
+        name=DANCEABILITY_MODEL,
         filename="danceability-discogs-effnet-1.pb",
-        url="https://essentia.upf.edu/models/PLACEHOLDER/danceability.pb",
-        sha256="",
+        url=_head_url("danceability", "danceability-discogs-effnet-1.pb"),
+        sha256="e1251f02cdc846445e2bc1fb3fe9963e32728c5c000e009188ae47c8963cb4c4",
     ),
+    *(_mood_spec(family, _MOOD_SHA[family]) for family in MOOD_MODELS),
 )
 
 

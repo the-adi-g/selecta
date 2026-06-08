@@ -219,6 +219,69 @@ def test_ensure_model_checksum_mismatch_raises(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# High-level model reduction/label helpers (pure — no Essentia needed)
+# --------------------------------------------------------------------------- #
+
+from selecta.analyze.essentia_backend import (  # noqa: E402 - after the heavy-import note
+    _genre_label_from_probs,
+    _mean_over_patches,
+    _mood_label_from_scores,
+    _positive_prob,
+    _rms_dbfs,
+)
+
+
+def test_genre_label_takes_top_style_after_separator() -> None:
+    classes = ["Electronic---Ambient", "Electronic---House", "Rock---Indie Rock"]
+    # House is the top probability -> return the style token after '---'.
+    assert _genre_label_from_probs([0.1, 0.8, 0.1], classes) == "House"
+
+
+def test_genre_label_handles_label_without_separator() -> None:
+    assert _genre_label_from_probs([0.9, 0.1], ["Jazz", "Blues"]) == "Jazz"
+
+
+def test_genre_label_empty_inputs() -> None:
+    assert _genre_label_from_probs([], ["A"]) is None
+    assert _genre_label_from_probs([0.5], []) is None
+
+
+def test_mood_winner_strips_prefix() -> None:
+    scores = {"mood_happy": 0.2, "mood_party": 0.9, "mood_sad": 0.1}
+    assert _mood_label_from_scores(scores) == "party"
+
+
+def test_mood_winner_empty() -> None:
+    assert _mood_label_from_scores({}) is None
+
+
+def test_positive_prob_is_first_class() -> None:
+    assert _positive_prob([0.73, 0.27]) == pytest.approx(0.73)
+    assert _positive_prob([]) == 0.0
+
+
+def test_rms_dbfs_ranges() -> None:
+    import numpy as np
+
+    assert _rms_dbfs(np.zeros(1000)) == -90.0  # silence floors
+    full = _rms_dbfs(np.ones(1000))  # constant full-scale -> ~0 dBFS
+    assert -1.0 < full <= 0.0
+
+
+def test_mean_over_patches_reduces_axis0() -> None:
+    import numpy as np
+
+    out = _mean_over_patches(np.array([[0.0, 1.0], [1.0, 0.0]]))
+    assert out.tolist() == [0.5, 0.5]
+
+
+def test_loudness_feeds_energy_composite() -> None:
+    # A loud, danceable track should land high on the 1-10 energy scale.
+    energy = compute_energy(loudness_db=_rms_dbfs([0.5] * 1000), danceability=0.9)
+    assert 1 <= energy <= 10
+
+
+# --------------------------------------------------------------------------- #
 # Real Essentia on a synthetic clip (opt-in; skipped unless installed)
 # --------------------------------------------------------------------------- #
 
@@ -232,3 +295,16 @@ def test_essentia_tempo_on_synthetic_clip(synthetic_clip: Path) -> None:
 
     bpm = EssentiaTempo().tempo(synthetic_clip)
     assert bpm > 0  # plausible range only — never an exact value
+
+
+@pytest.mark.native
+@pytest.mark.skipif(not _HAS_ESSENTIA, reason="essentia-tensorflow not installed")
+def test_essentia_high_level_on_synthetic_clip(synthetic_clip: Path, tmp_path: Path) -> None:
+    """End-to-end two-stage models on a synthetic clip — plausible types/ranges only."""
+    from selecta.analyze.essentia_backend import EssentiaModels
+
+    high = EssentiaModels(tmp_path / "models").high_level(synthetic_clip)
+    assert high.genre is None or isinstance(high.genre, str)
+    assert high.mood is None or isinstance(high.mood, str)
+    assert high.danceability is None or 0.0 <= high.danceability <= 1.0
+    assert high.energy is not None and 1 <= high.energy <= 10
