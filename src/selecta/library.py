@@ -75,7 +75,7 @@ def read_metadata(path: Path) -> TrackMeta:
     try:
         import mutagen
 
-        audio = mutagen.File(path, easy=True)  # type: ignore[attr-defined]
+        audio = mutagen.File(path, easy=True)
     except Exception:
         audio = None
     if audio is not None:

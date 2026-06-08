@@ -35,3 +35,12 @@ schedule:
   # manual | timer (the systemd/launchd units read this)
   mode: manual
   interval_minutes: 360
+
+tagging:
+  # Refine the controlled vocabulary. Keys are LOWER-CASED raw model labels;
+  # values are the DJ-friendly label written to the file. These merge over the
+  # built-in defaults, so you only list overrides.
+  genre_vocab: {}
+    # e.g. "liquid funk": DnB
+  mood_vocab: {}
+    # e.g. "party": Peak

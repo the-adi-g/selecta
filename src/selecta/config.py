@@ -135,6 +135,18 @@ class ScheduleSettings(_Strict):
     interval_minutes: int = Field(360, gt=0)
 
 
+class TaggingSettings(_Strict):
+    """Controlled-vocabulary overrides for genre/mood (PRD §7).
+
+    Each maps a *lower-cased* raw model label to a DJ-friendly label. These
+    merge over the built-in defaults in :mod:`selecta.tag`, so users refine the
+    vocabulary without re-listing everything.
+    """
+
+    genre_vocab: dict[str, str] = Field(default_factory=dict)
+    mood_vocab: dict[str, str] = Field(default_factory=dict)
+
+
 class Settings(_Strict):
     """The full non-secret settings graph (defaults are DJ-friendly)."""
 
@@ -142,6 +154,7 @@ class Settings(_Strict):
     sync: SyncSettings = Field(default_factory=SyncSettings)
     analysis: AnalysisSettings = Field(default_factory=AnalysisSettings)
     schedule: ScheduleSettings = Field(default_factory=ScheduleSettings)
+    tagging: TaggingSettings = Field(default_factory=TaggingSettings)
 
 
 # --------------------------------------------------------------------------- #
