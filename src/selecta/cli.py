@@ -1,15 +1,36 @@
-"""Typer entry point for the ``selecta`` CLI.
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The ``selecta`` command-line interface (PRD §8).
 
-Phase 0 ships a runnable stub: ``--help`` and ``version`` work so packaging is
-verifiable. The real subcommands (sync/analyze/tag/dedup/status/run/init/doctor,
-PRD §8) are wired in later phases over the module layer.
+Thin Typer wiring over the module layer. Global flags (``--config``,
+``--data``, ``--dry-run``, ``--verbose``, ``--log-file``) are handled once in
+the callback and shared via the Typer context; each subcommand loads only what
+it needs from :class:`~selecta.config.AppPaths`.
 """
 
 from __future__ import annotations
 
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated
+
 import typer
+from rich.console import Console
+from rich.table import Table
 
 from selecta import APP_NAME, __version__
+from selecta.config import (
+    AppPaths,
+    ConfigError,
+    Settings,
+    WatchlistEntry,
+    add_watchlist_entry,
+    load_secrets,
+    load_settings,
+    load_watchlist,
+    resolve_paths,
+)
+from selecta.db import Database, TrackStatus
 
 app = typer.Typer(
     name=APP_NAME,
@@ -17,17 +38,220 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+console = Console()
+_log = logging.getLogger(APP_NAME)
+
+
+@dataclass
+class AppContext:
+    paths: AppPaths
+    dry_run: bool
+    verbose: bool
+
+
+def _configure_logging(verbose: bool, log_file: Path | None) -> None:
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    if log_file is not None:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        handlers.append(logging.FileHandler(log_file))
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format=f"%(asctime)s {APP_NAME} %(levelname)s %(message)s",
+        handlers=handlers,
+        force=True,
+    )
 
 
 @app.callback()
-def _main() -> None:
-    """Root callback. Global flags (--config/--dry-run/--verbose) land in Phase 7."""
+def main(
+    ctx: typer.Context,
+    config: Annotated[
+        Path | None, typer.Option("--config", help="Config directory (settings/watchlist/.env).")
+    ] = None,
+    data: Annotated[
+        Path | None, typer.Option("--data", help="Data directory (db, bin, models, logs).")
+    ] = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Plan only; make no changes.")
+    ] = False,
+    verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Debug logging.")] = False,
+    log_file: Annotated[
+        Path | None, typer.Option("--log-file", help="Also write logs to this file.")
+    ] = None,
+) -> None:
+    """Root callback: resolve paths and configure logging once."""
+    _configure_logging(verbose, log_file)
+    ctx.obj = AppContext(paths=resolve_paths(config, data), dry_run=dry_run, verbose=verbose)
+
+
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+
+
+def _ctx(ctx: typer.Context) -> AppContext:
+    obj = ctx.obj
+    assert isinstance(obj, AppContext)
+    return obj
+
+
+def _settings(app_ctx: AppContext) -> Settings:
+    try:
+        return load_settings(app_ctx.paths.config_dir)
+    except ConfigError as exc:
+        console.print(f"[red]Configuration error:[/red]\n{exc}")
+        console.print(f"Run [bold]{APP_NAME} init[/bold] to create a config.")
+        raise typer.Exit(code=2) from exc
+
+
+def _open_db(app_ctx: AppContext) -> Database:
+    return Database.open(app_ctx.paths.db_path)
+
+
+# --------------------------------------------------------------------------- #
+# Commands
+# --------------------------------------------------------------------------- #
 
 
 @app.command()
 def version() -> None:
     """Print the installed version."""
     typer.echo(f"{APP_NAME} {__version__}")
+
+
+@app.command()
+def add(
+    ctx: typer.Context,
+    source: Annotated[str, typer.Argument(help="Spotify playlist URL or 'artist - title' query.")],
+    crate: Annotated[str | None, typer.Option(help="rekordbox crate/grouping name.")] = None,
+    name: Annotated[str | None, typer.Option(help="Friendly name for the source.")] = None,
+) -> None:
+    """Append a playlist URL or loose query to the watchlist."""
+    app_ctx = _ctx(ctx)
+    entry = WatchlistEntry(source=source, name=name, crate=crate)
+    watchlist = add_watchlist_entry(app_ctx.paths.config_dir, entry)
+    console.print(f"[green]Added[/green] {source} ({len(watchlist.entries)} sources watched).")
+
+
+@app.command()
+def sync(ctx: typer.Context) -> None:
+    """Download missing tracks for each watchlist source via sldl."""
+    from selecta.sync import SLDL_RELEASE, ensure_sldl, render_invocation, run_sync
+
+    app_ctx = _ctx(ctx)
+    settings = _settings(app_ctx)
+    watchlist = load_watchlist(app_ctx.paths.config_dir)
+    secrets = load_secrets(app_ctx.paths.env_file)
+    if not watchlist.entries:
+        console.print("Watchlist is empty. Add sources with [bold]add[/bold].")
+        return
+
+    download_dir = settings.library.path
+    if app_ctx.dry_run:
+        for entry in watchlist.entries:
+            inv = render_invocation(
+                binary=app_ctx.paths.bin_dir / "sldl",
+                entry=entry,
+                settings=settings,
+                secrets=secrets,
+                output_dir=download_dir,
+                index_path=app_ctx.paths.data_dir / "_index.csv",
+            )
+            console.print(f"[dim]would run:[/dim] {' '.join(inv.argv)}")
+        return
+
+    binary = ensure_sldl(
+        app_ctx.paths.bin_dir, release=settings.sync.sldl_release or SLDL_RELEASE
+    )
+    with _open_db(app_ctx) as db:
+        summary = run_sync(
+            db,
+            settings=settings,
+            entries=watchlist.entries,
+            secrets=secrets,
+            binary=binary,
+            output_dir=download_dir,
+            work_dir=app_ctx.paths.data_dir,
+        )
+    console.print(f"[green]Synced:[/green] {summary.added} added, {summary.failed} failed.")
+
+
+@app.command()
+def dedup(ctx: typer.Context) -> None:
+    """Collapse duplicate tracks, keeping the preferred (lossless) copy."""
+    from selecta.library import dedup as run_dedup
+
+    app_ctx = _ctx(ctx)
+    with _open_db(app_ctx) as db:
+        result = run_dedup(db, dry_run=app_ctx.dry_run)
+    verb = "would remove" if app_ctx.dry_run else "removed"
+    console.print(f"[green]Dedup:[/green] {len(result.kept)} kept, {verb} {len(result.removed)}.")
+
+
+@app.command()
+def analyze(ctx: typer.Context) -> None:
+    """Analyze downloaded tracks (BPM, key/Camelot, energy, genre, mood)."""
+    from selecta.analyze import analyze_tracks, build_analyzer
+
+    app_ctx = _ctx(ctx)
+    settings = _settings(app_ctx)
+    with _open_db(app_ctx) as db:
+        pending = db.tracks_needing_analysis(settings.analysis.analyzer_version)
+        if not pending:
+            console.print("Nothing to analyze.")
+            return
+        if app_ctx.dry_run:
+            console.print(f"[dim]would analyze {len(pending)} track(s).[/dim]")
+            return
+        analyzer = build_analyzer(settings, models_dir=app_ctx.paths.models_dir)
+        summary = analyze_tracks(db, analyzer)
+    console.print(f"[green]Analyzed:[/green] {summary.analyzed} ok, {summary.failed} failed.")
+
+
+@app.command()
+def tag(ctx: typer.Context) -> None:
+    """Write analysis into file tags (rekordbox-readable fields)."""
+    from selecta.tag import tag_tracks
+
+    app_ctx = _ctx(ctx)
+    settings = _settings(app_ctx)
+    with _open_db(app_ctx) as db:
+        summary = tag_tracks(db, settings, dry_run=app_ctx.dry_run)
+    verb = "would tag" if app_ctx.dry_run else "tagged"
+    console.print(f"[green]Tag:[/green] {verb} {summary.tagged}, {summary.failed} failed.")
+
+
+@app.command()
+def status(ctx: typer.Context) -> None:
+    """Show pipeline state: counts by status, last sync, backlog."""
+    app_ctx = _ctx(ctx)
+    with _open_db(app_ctx) as db:
+        counts = db.status_counts()
+        last = db.last_sync_run()
+
+    table = Table(title=f"{APP_NAME} status")
+    table.add_column("State")
+    table.add_column("Tracks", justify="right")
+    for state in TrackStatus:
+        table.add_row(state.value, str(counts.get(state.value, 0)))
+    console.print(table)
+    if last is not None:
+        console.print(
+            f"Last sync: run #{last.id} — {last.added} added, {last.failed} failed "
+            f"({last.finished_at or 'in progress'})."
+        )
+    else:
+        console.print("No sync runs yet.")
+
+
+@app.command(name="run")
+def run_all(ctx: typer.Context) -> None:
+    """Chain sync → dedup → analyze → tag (what the scheduler calls)."""
+    console.rule(f"{APP_NAME} run")
+    sync(ctx)
+    dedup(ctx)
+    analyze(ctx)
+    tag(ctx)
 
 
 if __name__ == "__main__":

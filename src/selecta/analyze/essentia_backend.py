@@ -64,11 +64,20 @@ class EssentiaModels:
     (PRD §7); this provider returns the model's own labels plus a derived energy.
     """
 
-    def __init__(self, model_paths: dict[str, Path]) -> None:
-        self._model_paths = model_paths
+    def __init__(self, models_dir: Path) -> None:
+        self._models_dir = models_dir
+        self._model_paths: dict[str, Path] | None = None
+
+    def _ensure_models(self) -> dict[str, Path]:  # pragma: no cover - requires network
+        if self._model_paths is None:
+            from selecta.models_cache import ensure_models
+
+            self._model_paths = ensure_models(self._models_dir)
+        return self._model_paths
 
     def high_level(self, path: Path) -> HighLevel:  # pragma: no cover - requires essentia
         es = _import_essentia_standard()
+        self._ensure_models()
         audio = es.MonoLoader(filename=str(path), sampleRate=16000)()
         danceability = self._predict_danceability(es, audio)
         loudness = self._loudness(es, audio)

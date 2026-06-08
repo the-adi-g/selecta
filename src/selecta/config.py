@@ -372,6 +372,23 @@ def load_watchlist(config_dir: Path) -> Watchlist:
         raise ConfigError(_format_validation_error(WATCHLIST_FILENAME, exc)) from exc
 
 
+def add_watchlist_entry(config_dir: Path, entry: WatchlistEntry) -> Watchlist:
+    """Append ``entry`` to ``watchlist.yaml`` (creating it) and return the result.
+
+    Idempotent on ``source``: re-adding the same source updates it in place
+    rather than creating a duplicate.
+    """
+    watchlist = load_watchlist(config_dir)
+    others = [e for e in watchlist.entries if e.source != entry.source]
+    watchlist = Watchlist(entries=[*others, entry])
+    config_dir.mkdir(parents=True, exist_ok=True)
+    payload = watchlist.model_dump(exclude_defaults=True)
+    (config_dir / WATCHLIST_FILENAME).write_text(
+        yaml.safe_dump(payload, sort_keys=False), encoding="utf-8"
+    )
+    return watchlist
+
+
 def load_secrets(env_file: Path | None = None) -> Secrets:
     """Load :class:`Secrets` from the environment, optionally seeded by an ``.env`` file."""
     if env_file is not None and env_file.exists():

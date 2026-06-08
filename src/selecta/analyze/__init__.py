@@ -19,9 +19,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from selecta.db import Database, TrackStatus
+
+if TYPE_CHECKING:
+    from selecta.config import Settings
 
 __all__ = [
     "AnalysisResult",
@@ -33,6 +36,7 @@ __all__ = [
     "KeyResult",
     "TempoProvider",
     "analyze_tracks",
+    "build_analyzer",
     "camelot_for_key",
     "compute_energy",
 ]
@@ -238,6 +242,39 @@ class Analyzer:
 # --------------------------------------------------------------------------- #
 # Orchestration
 # --------------------------------------------------------------------------- #
+
+
+def build_analyzer(settings: Settings, *, models_dir: Path) -> Analyzer:
+    """Compose the default analyzer from config (PRD §4.2 default composition).
+
+    Backend classes are imported lazily so this returns without importing
+    Essentia when a feature is disabled; the heavy import only happens when the
+    corresponding provider actually runs.
+    """
+    a = settings.analysis
+    tempo: TempoProvider | None = None
+    key: KeyProvider | None = None
+    high_level: HighLevelProvider | None = None
+
+    if a.bpm:
+        from selecta.analyze.essentia_backend import EssentiaTempo
+
+        tempo = EssentiaTempo()
+    if a.key:
+        if a.key_backend == "keyfinder":
+            from selecta.analyze.keyfinder_backend import KeyfinderCliKey
+
+            key = KeyfinderCliKey()
+        else:
+            from selecta.analyze.essentia_backend import EssentiaKey
+
+            key = EssentiaKey()
+    if a.genre or a.mood or a.energy:
+        from selecta.analyze.essentia_backend import EssentiaModels
+
+        high_level = EssentiaModels(models_dir)
+
+    return Analyzer(version=a.analyzer_version, tempo=tempo, key=key, high_level=high_level)
 
 
 @dataclass
