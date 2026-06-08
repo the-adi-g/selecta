@@ -1,0 +1,15 @@
+# selecta — watchlist. Copy to watchlist.yaml and edit, or manage via `selecta add`.
+# Every source is polled on each `run`, deduplicated across all of them.
+
+entries:
+  # A Spotify playlist (read-only listing; audio comes from Soulseek):
+  - source: https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M
+    name: Inbox
+    crate: inbox
+
+  # A loose search query for an obscure / non-Spotify track:
+  - source: "Bicep - Glue"
+    crate: ambient
+    # Optional per-source overrides merged over the global `sync` settings:
+    overrides:
+      preferred_format: flac

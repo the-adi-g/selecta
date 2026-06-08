@@ -1,0 +1,37 @@
+# selecta — global settings. Copy to settings.yaml and edit.
+# Precedence: explicit overrides > SELECTA_* env vars > this file > built-in defaults.
+# Secrets do NOT go here — they live in .env (see .env.example).
+
+library:
+  # Root of your canonical, deduplicated library. REQUIRED.
+  path: /data/library
+  # Filename/layout template. Tokens: {artist} {title} {album} {key} {bpm}.
+  name_format: "{artist} - {title}"
+  # .wav has no tag container; transcode to FLAC on ingest so tags can be written.
+  transcode_wav_to_flac: true
+
+sync:
+  # Preferred download format and acceptable fallbacks (prefer-lossless dedup uses these).
+  preferred_format: flac
+  fallback_formats: [flac, mp3]
+  min_bitrate_kbps: 320
+  # Pin/override the sldl release tag. null => use the build-time pinned default.
+  sldl_release: null
+  # Raw passthrough flags appended verbatim to the sldl invocation (highest precedence).
+  extra_args: []
+
+analysis:
+  bpm: true
+  key: true
+  energy: true
+  genre: true
+  mood: true
+  # keyfinder (keyfinder-cli subprocess, default) | essentia (built-in fallback)
+  key_backend: keyfinder
+  # Bump to force re-analysis of everything.
+  analyzer_version: "1"
+
+schedule:
+  # manual | timer (the systemd/launchd units read this)
+  mode: manual
+  interval_minutes: 360

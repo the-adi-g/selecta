@@ -1,0 +1,138 @@
+"""Phase 1: layered config loading, precedence, validation, and path derivation."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from selecta import APP_NAME
+from selecta.config import (
+    ConfigError,
+    Secrets,
+    load_secrets,
+    load_settings,
+    load_watchlist,
+    resolve_paths,
+)
+
+EXAMPLES = Path(__file__).resolve().parent.parent / "config"
+
+
+@pytest.fixture
+def config_dir(tmp_path: Path) -> Path:
+    """A config dir seeded with the committed example settings + watchlist."""
+    shutil.copy(EXAMPLES / "settings.example.yaml", tmp_path / "settings.yaml")
+    shutil.copy(EXAMPLES / "watchlist.example.yaml", tmp_path / "watchlist.yaml")
+    return tmp_path
+
+
+def test_example_settings_load(config_dir: Path) -> None:
+    settings = load_settings(config_dir, env={})
+    assert settings.library.path == Path("/data/library")
+    assert settings.analysis.key_backend == "keyfinder"
+    # Defaults fill in anything the file omits.
+    assert settings.schedule.interval_minutes == 360
+
+
+def test_defaults_apply_when_section_absent(tmp_path: Path) -> None:
+    (tmp_path / "settings.yaml").write_text("library:\n  path: /music\n", encoding="utf-8")
+    settings = load_settings(tmp_path, env={})
+    assert settings.sync.preferred_format == "flac"  # baked-in default
+    assert settings.sync.min_bitrate_kbps == 320
+
+
+def test_env_overrides_file_overrides_default(config_dir: Path) -> None:
+    # File says 360; env wins.
+    env = {f"{APP_NAME.upper()}_SCHEDULE__INTERVAL_MINUTES": "15"}
+    settings = load_settings(config_dir, env=env)
+    assert settings.schedule.interval_minutes == 15
+    # And explicit overrides beat env.
+    settings2 = load_settings(config_dir, env=env, overrides={"schedule": {"interval_minutes": 5}})
+    assert settings2.schedule.interval_minutes == 5
+
+
+def test_env_can_override_nested_bool(config_dir: Path) -> None:
+    env = {f"{APP_NAME.upper()}_ANALYSIS__BPM": "false"}
+    settings = load_settings(config_dir, env=env)
+    assert settings.analysis.bpm is False
+
+
+def test_missing_required_library_path_is_clear_error(tmp_path: Path) -> None:
+    # Empty library section -> the missing field is library.path specifically.
+    (tmp_path / "settings.yaml").write_text("library: {}\n", encoding="utf-8")
+    with pytest.raises(ConfigError) as exc:
+        load_settings(tmp_path, env={})
+    assert "library.path" in str(exc.value)
+
+
+def test_invalid_enum_is_clear_error(tmp_path: Path) -> None:
+    (tmp_path / "settings.yaml").write_text(
+        "library:\n  path: /m\nanalysis:\n  key_backend: banana\n", encoding="utf-8"
+    )
+    with pytest.raises(ConfigError) as exc:
+        load_settings(tmp_path, env={})
+    assert "analysis.key_backend" in str(exc.value)
+
+
+def test_unknown_key_is_rejected(tmp_path: Path) -> None:
+    (tmp_path / "settings.yaml").write_text(
+        "library:\n  path: /m\n  typoed_field: 1\n", encoding="utf-8"
+    )
+    with pytest.raises(ConfigError):
+        load_settings(tmp_path, env={})
+
+
+def test_malformed_yaml_is_clear_error(tmp_path: Path) -> None:
+    (tmp_path / "settings.yaml").write_text("library: [unclosed\n", encoding="utf-8")
+    with pytest.raises(ConfigError) as exc:
+        load_settings(tmp_path, env={})
+    assert "valid YAML" in str(exc.value)
+
+
+def test_watchlist_loads_entries(config_dir: Path) -> None:
+    wl = load_watchlist(config_dir)
+    assert len(wl.entries) == 2
+    assert wl.entries[0].crate == "inbox"
+    assert wl.entries[1].overrides == {"preferred_format": "flac"}
+
+
+def test_watchlist_empty_when_absent(tmp_path: Path) -> None:
+    assert load_watchlist(tmp_path).entries == []
+
+
+def test_secrets_load_from_env_file(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("SLSK_USER=dj\nSLSK_PASS=hunter2\n", encoding="utf-8")
+    secrets = load_secrets(env_file)
+    assert secrets.slsk_user == "dj"
+    assert secrets.slsk_pass == "hunter2"
+    assert secrets.spotify_client_id is None
+
+
+def test_secrets_default_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in ("SLSK_USER", "SLSK_PASS", "SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET"):
+        monkeypatch.delenv(var, raising=False)
+    assert load_secrets(None) == Secrets()
+
+
+def test_paths_derive_from_app_name() -> None:
+    paths = resolve_paths()
+    # The app name must appear in both dirs — nothing hardcoded elsewhere.
+    assert APP_NAME in paths.config_dir.parts
+    assert APP_NAME in paths.data_dir.parts
+    assert paths.db_path.name == "pipeline.db"
+    assert paths.settings_file.name == "settings.yaml"
+
+
+def test_paths_explicit_override(tmp_path: Path) -> None:
+    paths = resolve_paths(config_dir=tmp_path / "c", data_dir=tmp_path / "d")
+    assert paths.config_dir == tmp_path / "c"
+    assert paths.db_path == tmp_path / "d" / "pipeline.db"
+
+
+def test_paths_env_redirect(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv(f"{APP_NAME.upper()}_CONFIG_DIR", str(tmp_path / "envcfg"))
+    paths = resolve_paths()
+    assert paths.config_dir == tmp_path / "envcfg"

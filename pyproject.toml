@@ -44,6 +44,7 @@ dev = [
   "ruff>=0.5",
   "mypy>=1.10",
   "soundfile>=0.12",  # synthetic test-clip generation (Phase 5); no real audio committed
+  "types-PyYAML>=6.0",
 ]
 
 [project.scripts]
@@ -64,6 +65,7 @@ select = ["E", "F", "W", "I", "UP", "B"]
 python_version = "3.11"
 strict = true
 files = ["src"]
+plugins = ["pydantic.mypy"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
