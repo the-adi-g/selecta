@@ -120,6 +120,66 @@ def version() -> None:
 
 
 @app.command()
+def init(ctx: typer.Context) -> None:
+    """Interactive first-run setup: write settings.yaml, watchlist.yaml, .env."""
+    from selecta.wizard import WizardIO, run_wizard
+
+    app_ctx = _ctx(ctx)
+    io = WizardIO(
+        ask=lambda prompt, default: typer.prompt(prompt, default=default),
+        ask_secret=lambda prompt: typer.prompt(prompt, hide_input=True, default=""),
+        confirm=lambda prompt, default: typer.confirm(prompt, default=default),
+    )
+    settings = run_wizard(app_ctx.paths, io)
+    console.print(
+        f"[green]Wrote config to[/green] {app_ctx.paths.config_dir}. "
+        f"Library: {settings.library.path}"
+    )
+    console.print(f"Next: [bold]{APP_NAME} doctor[/bold], then [bold]{APP_NAME} add <url>[/bold].")
+
+
+@app.command()
+def doctor(ctx: typer.Context) -> None:
+    """Probe the environment and report what's OK vs missing."""
+    from selecta.doctor import all_required_ok, run_checks
+
+    app_ctx = _ctx(ctx)
+    try:
+        settings: Settings | None = load_settings(app_ctx.paths.config_dir)
+    except ConfigError:
+        settings = None  # doctor still runs without a valid config
+
+    secrets_env = _secrets_env(app_ctx)
+    results = run_checks(app_ctx.paths, settings, env=secrets_env)
+
+    table = Table(title=f"{APP_NAME} doctor")
+    table.add_column("Check")
+    table.add_column("Status")
+    table.add_column("Fix")
+    for r in results:
+        mark = "[green]ok[/green]" if r.ok else "[red]MISSING[/red]"
+        req = "" if r.required else " (optional)"
+        table.add_row(f"{r.name}{req}", mark, "" if r.ok else r.fix)
+    console.print(table)
+
+    if not all_required_ok(results):
+        console.print("[red]Some required dependencies are missing.[/red]")
+        raise typer.Exit(code=1)
+    console.print("[green]All required checks passed.[/green]")
+
+
+def _secrets_env(app_ctx: AppContext) -> dict[str, str]:
+    """Expose loaded secrets to doctor's env-based checks without leaking them."""
+    secrets = load_secrets(app_ctx.paths.env_file)
+    out: dict[str, str] = {}
+    if secrets.slsk_user:
+        out["SLSK_USER"] = secrets.slsk_user
+    if secrets.slsk_pass:
+        out["SLSK_PASS"] = secrets.slsk_pass
+    return out
+
+
+@app.command()
 def add(
     ctx: typer.Context,
     source: Annotated[str, typer.Argument(help="Spotify playlist URL or 'artist - title' query.")],
