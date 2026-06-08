@@ -173,8 +173,62 @@ def test_render_invocation_credentials_never_in_argv(tmp_path: Path) -> None:
         output_dir=tmp_path,
         index_path=tmp_path / "i.csv",
     )
+    # Secrets must never appear in argv (they leak into shell history, §12).
     assert "hunter2" not in inv.argv and "dj" not in inv.argv
-    assert inv.env["SLSK_USER"] == "dj" and inv.env["SLSK_PASS"] == "hunter2"
+    # They ride in the throwaway --config file instead.
+    assert "--config" in inv.argv
+    assert inv.config_text is not None
+    assert "username = dj" in inv.config_text and "password = hunter2" in inv.config_text
+
+
+def test_render_invocation_no_config_without_credentials(tmp_path: Path) -> None:
+    inv = render_invocation(
+        binary=Path("/bin/sldl"),
+        entry=WatchlistEntry(source="q"),
+        settings=_settings(tmp_path),
+        secrets=Secrets(),
+        output_dir=tmp_path,
+        index_path=tmp_path / "i.csv",
+    )
+    assert "--config" not in inv.argv
+    assert inv.config_text is None and inv.config_path is None
+
+
+def test_run_sync_writes_then_removes_0600_credential_config(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    settings = _settings(tmp_path)
+    entries = [WatchlistEntry(source="spotify://p1")]
+    index_csv = "filepath,artist,title,state\na.flac,Bicep,Apricots,Downloaded\n"
+
+    seen: dict[str, object] = {}
+
+    def runner(argv: list[str], *, cwd=None) -> int:
+        # While sldl runs, the config file exists with 0600 perms and holds creds.
+        cfg = Path(argv[argv.index("--config") + 1])
+        seen["existed"] = cfg.exists()
+        seen["mode"] = cfg.stat().st_mode & 0o777
+        seen["had_secret"] = "hunter2" in cfg.read_text()
+        out = Path(argv[argv.index("--path") + 1])
+        (out / "a.flac").write_bytes(b"X")
+        Path(argv[argv.index("--index-path") + 1]).write_text(index_csv, encoding="utf-8")
+        seen["cfg_path"] = cfg
+        return 0
+
+    run_sync(
+        db,
+        settings=settings,
+        entries=entries,
+        secrets=Secrets(slsk_user="dj", slsk_pass="hunter2"),
+        binary=tmp_path / "sldl",
+        output_dir=tmp_path / "out",
+        runner=runner,
+    )
+
+    assert seen["existed"] is True
+    assert seen["mode"] == 0o600
+    assert seen["had_secret"] is True
+    # Cleaned up afterwards — secrets don't linger on disk.
+    assert not Path(seen["cfg_path"]).exists()  # type: ignore[arg-type]
 
 
 def test_render_invocation_per_source_override(tmp_path: Path) -> None:
@@ -228,7 +282,7 @@ def test_parse_index_tolerates_column_aliases() -> None:
 def _make_runner(downloads: dict[str, bytes], index_csv: str, returncode: int = 0):
     """A fake sldl: drops files into output_dir and writes the index csv."""
 
-    def runner(argv: list[str], *, env, cwd=None) -> int:
+    def runner(argv: list[str], *, cwd=None) -> int:
         output_dir = Path(argv[argv.index("--path") + 1])
         index_path = Path(argv[argv.index("--index-path") + 1])
         for name, data in downloads.items():

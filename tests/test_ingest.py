@@ -136,7 +136,7 @@ def test_poll_is_idempotent(tmp_path: Path) -> None:
 def _runner(track_name: str | None):
     """Fake sldl: drop a file + index when track_name given; otherwise 'not found'."""
 
-    def runner(argv: list[str], *, env, cwd=None) -> int:
+    def runner(argv: list[str], *, cwd=None) -> int:
         output_dir = Path(argv[argv.index("--path") + 1])
         index_path = Path(argv[argv.index("--index-path") + 1])
         output_dir.mkdir(parents=True, exist_ok=True)

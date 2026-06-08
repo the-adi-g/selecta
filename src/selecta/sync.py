@@ -16,15 +16,17 @@ Three responsibilities:
   subprocess runner is injectable so tests never touch the network.
 
 .. note::
-   The sldl repo/release/asset names and CLI flags below are **pinned guesses**
-   that must be verified against the upstream release (see README/THIRD_PARTY).
-   They are centralised here so a rename or flag change is a one-line edit.
+   The sldl repo/release/asset names and CLI flags below were verified against
+   the upstream ``fiso64/sockseek`` ``v2.6.0`` release (the project was renamed
+   slsk-batchdl → sldl → sockseek). They are centralised here so a future rename
+   or flag change is a one-line edit.
 """
 
 from __future__ import annotations
 
 import csv
 import io
+import os
 import platform as _platform
 import subprocess
 import zipfile
@@ -53,22 +55,27 @@ __all__ = [
 ]
 
 # --------------------------------------------------------------------------- #
-# Pinned binary coordinates (§5.3) — VERIFY against upstream before release.
+# Pinned binary coordinates (§5.3) — verified against fiso64/sockseek v2.6.0.
 # --------------------------------------------------------------------------- #
-SLDL_REPO = "fiso64/slsk-batchdl"
-SLDL_RELEASE = "v2.4.7"
+SLDL_REPO = "fiso64/sockseek"
+SLDL_RELEASE = "v2.6.0"
 _RELEASE_BASE = f"https://github.com/{SLDL_REPO}/releases/download"
 
 # sldl flag names, centralised so a CLI change upstream is a one-line edit here.
+# Verified against the sockseek v2.6.0 README CLI reference.
 _FLAG_INPUT = "--input"
 _FLAG_PATH = "--path"
 _FLAG_INDEX = "--index-path"
 _FLAG_FORMAT = "--pref-format"
 _FLAG_MIN_BITRATE = "--min-bitrate"
+_FLAG_CONFIG = "--config"
 
-# Credential env var names sldl is expected to honour (kept out of argv, §12).
-_ENV_USER = "SLSK_USER"
-_ENV_PASS = "SLSK_PASS"
+# sockseek does NOT read credentials from the environment; it reads them from a
+# config file (``username =`` / ``password =``) or from ``--user``/``--pass``
+# argv. Argv is forbidden for secrets (golden rule #4 / §12: leaks into shell
+# history), so we write them to a throwaway 0600 config file and pass --config.
+_CONFIG_KEY_USER = "username"
+_CONFIG_KEY_PASS = "password"
 
 
 class SldlError(RuntimeError):
@@ -94,11 +101,26 @@ _ARCH_ALIASES = {
     "amd64": "x64",
     "aarch64": "arm64",
     "arm64": "arm64",
+    "armv7l": "arm",
+    "armv6l": "arm",
+    "arm": "arm",
 }
 _OS_ALIASES = {
     "linux": "linux",
     "darwin": "osx",
     "windows": "win",
+}
+
+# Real release assets (verified against sockseek v2.6.0). Not every OS/arch the
+# host can report has a matching asset — there is no linux-arm64 build, and the
+# Windows build is x86-only (it runs fine on x64 Windows). Keyed (os, arch).
+_ASSET_BY_TARGET: dict[tuple[str, str], str] = {
+    ("linux", "x64"): "sldl_linux-x64.zip",
+    ("linux", "arm"): "sldl_linux-arm.zip",
+    ("osx", "x64"): "sldl_osx-x64.zip",
+    ("osx", "arm64"): "sldl_osx-arm64.zip",
+    ("win", "x86"): "sldl_win-x86.zip",
+    ("win", "x64"): "sldl_win-x86.zip",  # x86 build runs on x64 Windows
 }
 
 
@@ -111,9 +133,14 @@ def detect_platform(system: str | None = None, machine: str | None = None) -> Pl
     if os_key is None or arch_key is None:
         raise SldlError(f"Unsupported platform: system={sys_name!r} machine={mach!r}")
     key = f"{os_key}-{arch_key}"
-    is_windows = os_key == "win"
-    binary_name = "sldl.exe" if is_windows else "sldl"
-    asset_name = f"sldl_{key}.zip"
+    asset_name = _ASSET_BY_TARGET.get((os_key, arch_key))
+    if asset_name is None:
+        available = ", ".join(sorted({a for a in _ASSET_BY_TARGET.values()}))
+        raise SldlError(
+            f"No sockseek release asset for {key!r}. Available: {available}. "
+            "(There is no 64-bit Linux ARM build upstream.)"
+        )
+    binary_name = "sldl.exe" if os_key == "win" else "sldl"
     return Platform(key=key, binary_name=binary_name, asset_name=asset_name)
 
 
@@ -184,16 +211,30 @@ def _find_binary_member(archive: zipfile.ZipFile, binary_name: str) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# Invocation rendering (creds in env, never argv)
+# Invocation rendering (creds in a 0600 config file, never argv)
 # --------------------------------------------------------------------------- #
 
 
 @dataclass(frozen=True)
 class Invocation:
     argv: list[str]
-    env: dict[str, str]
     index_path: Path
     output_dir: Path
+    # Credential config-file content (``username``/``password`` ini lines) to be
+    # written to ``config_path`` with 0600 perms before running, then deleted.
+    # Both are ``None`` when no credentials are configured.
+    config_text: str | None = None
+    config_path: Path | None = None
+
+
+def _render_config(secrets: Secrets) -> str | None:
+    """Render the sockseek credential config file, or ``None`` if no creds."""
+    lines: list[str] = []
+    if secrets.slsk_user:
+        lines.append(f"{_CONFIG_KEY_USER} = {secrets.slsk_user}")
+    if secrets.slsk_pass:
+        lines.append(f"{_CONFIG_KEY_PASS} = {secrets.slsk_pass}")
+    return "\n".join(lines) + "\n" if lines else None
 
 
 def render_invocation(
@@ -204,12 +245,15 @@ def render_invocation(
     secrets: Secrets,
     output_dir: Path,
     index_path: Path,
+    config_path: Path | None = None,
 ) -> Invocation:
-    """Build the sldl argv + env for one watchlist source.
+    """Build the sldl argv (+ credential config) for one watchlist source.
 
     Per-source ``overrides`` win over global ``sync`` settings, and the user's
     raw ``extra_args`` are appended **last** so they have the final word (§4.1).
-    Credentials are placed in ``env`` only.
+    Credentials never enter argv: when present they are rendered into a config
+    file (written by the caller to ``config_path`` with 0600 perms) and passed
+    via ``--config``. ``config_path`` defaults to ``<index_path>.conf``.
     """
     sync = settings.sync
     fmt = str(entry.overrides.get("preferred_format", sync.preferred_format))
@@ -228,15 +272,42 @@ def render_invocation(
         _FLAG_MIN_BITRATE,
         str(min_bitrate),
     ]
+
+    config_text = _render_config(secrets)
+    resolved_config: Path | None = None
+    if config_text is not None:
+        resolved_config = config_path or index_path.with_suffix(".conf")
+        argv += [_FLAG_CONFIG, str(resolved_config)]
+
     argv.extend(sync.extra_args)  # highest precedence (§4.1)
 
-    env: dict[str, str] = {}
-    if secrets.slsk_user:
-        env[_ENV_USER] = secrets.slsk_user
-    if secrets.slsk_pass:
-        env[_ENV_PASS] = secrets.slsk_pass
+    return Invocation(
+        argv=argv,
+        index_path=index_path,
+        output_dir=output_dir,
+        config_text=config_text,
+        config_path=resolved_config,
+    )
 
-    return Invocation(argv=argv, env=env, index_path=index_path, output_dir=output_dir)
+
+def _write_credential_config(invocation: Invocation) -> None:
+    """Write the credential config to disk with 0600 perms, if any.
+
+    Opened with ``O_CREAT|0600`` so the secrets are never momentarily readable
+    by other users (golden rule #4 / §12).
+    """
+    if invocation.config_text is None or invocation.config_path is None:
+        return
+    invocation.config_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(invocation.config_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(invocation.config_text)
+
+
+def _remove_credential_config(invocation: Invocation) -> None:
+    """Delete the throwaway credential config so secrets don't linger on disk."""
+    if invocation.config_path is not None:
+        invocation.config_path.unlink(missing_ok=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -322,13 +393,10 @@ class SyncSummary:
     per_source: list[SourceResult] = field(default_factory=list)
 
 
-def _default_runner(argv: list[str], *, env: Mapping[str, str], cwd: Path | None = None) -> int:
-    """Default sldl runner. ``env`` is layered over the inherited environment."""
-    import os
-
+def _default_runner(argv: list[str], *, cwd: Path | None = None) -> int:
+    """Default sldl runner. Inherits the ambient environment unchanged."""
     completed = subprocess.run(  # noqa: S603 - argv is built from config, not a shell
         argv,
-        env={**os.environ, **env},
         cwd=cwd,
         check=False,
     )
@@ -438,9 +506,12 @@ def download_source(
     track_ids: list[int] = []
 
     try:
-        returncode = runner(invocation.argv, env=invocation.env, cwd=output_dir)
+        _write_credential_config(invocation)
+        returncode = runner(invocation.argv, cwd=output_dir)
     except OSError as exc:
         raise SldlError(f"failed to launch sldl: {exc}") from exc
+    finally:
+        _remove_credential_config(invocation)
     if returncode != 0:
         # A non-zero exit may still have partial results in the index; parse what
         # we can and count the rest as failures.
