@@ -1,0 +1,327 @@
+"""Phase 3: sldl provisioning, invocation rendering, index parsing, and sync.
+
+Everything that would touch the network (binary download, sldl execution) is
+mocked. No real Soulseek, no real downloads.
+"""
+
+from __future__ import annotations
+
+import io
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from selecta.config import Secrets, Settings, WatchlistEntry
+from selecta.db import Database, TrackStatus
+from selecta.hashing import hash_bytes
+from selecta.sync import (
+    SldlError,
+    detect_platform,
+    ensure_sldl,
+    parse_index,
+    render_invocation,
+    run_sync,
+    sldl_asset_url,
+)
+
+
+def _settings(tmp_path: Path) -> Settings:
+    return Settings.model_validate({"library": {"path": str(tmp_path / "lib")}})
+
+
+# --------------------------------------------------------------------------- #
+# Platform + asset URL
+# --------------------------------------------------------------------------- #
+
+
+def test_detect_platform_linux_x64() -> None:
+    plat = detect_platform(system="Linux", machine="x86_64")
+    assert plat.key == "linux-x64"
+    assert plat.binary_name == "sldl"
+    assert plat.asset_name == "sldl_linux-x64.zip"
+
+
+def test_detect_platform_macos_arm() -> None:
+    plat = detect_platform(system="Darwin", machine="arm64")
+    assert plat.key == "osx-arm64"
+
+
+def test_detect_platform_windows_exe() -> None:
+    plat = detect_platform(system="Windows", machine="AMD64")
+    assert plat.binary_name == "sldl.exe"
+
+
+def test_detect_platform_unsupported() -> None:
+    with pytest.raises(SldlError):
+        detect_platform(system="Plan9", machine="pdp11")
+
+
+def test_asset_url_is_pinned_release() -> None:
+    plat = detect_platform(system="Linux", machine="x86_64")
+    url = sldl_asset_url(plat, release="v9.9.9")
+    assert url.endswith("/v9.9.9/sldl_linux-x64.zip")
+    assert url.startswith("https://github.com/")
+
+
+# --------------------------------------------------------------------------- #
+# Binary provisioning (download mocked)
+# --------------------------------------------------------------------------- #
+
+
+def _fake_zip(binary_name: str = "sldl", payload: bytes = b"#!/bin/true\n") -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr(binary_name, payload)
+    return buf.getvalue()
+
+
+def test_ensure_sldl_downloads_and_extracts(tmp_path: Path) -> None:
+    blob = _fake_zip()
+    calls: list[str] = []
+
+    def fetch(url: str) -> bytes:
+        calls.append(url)
+        return blob
+
+    plat = detect_platform(system="Linux", machine="x86_64")
+    binary = ensure_sldl(tmp_path / "bin", platform=plat, fetch=fetch)
+    assert binary.exists()
+    assert binary.read_bytes() == b"#!/bin/true\n"
+    assert binary.stat().st_mode & 0o111  # executable
+    assert len(calls) == 1
+
+
+def test_ensure_sldl_is_idempotent(tmp_path: Path) -> None:
+    blob = _fake_zip()
+    calls: list[str] = []
+
+    def fetch(url: str) -> bytes:
+        calls.append(url)
+        return blob
+
+    plat = detect_platform(system="Linux", machine="x86_64")
+    ensure_sldl(tmp_path / "bin", platform=plat, fetch=fetch)
+    ensure_sldl(tmp_path / "bin", platform=plat, fetch=fetch)  # already present
+    assert len(calls) == 1  # no second download
+
+
+def test_ensure_sldl_checksum_mismatch_raises(tmp_path: Path) -> None:
+    blob = _fake_zip()
+    plat = detect_platform(system="Linux", machine="x86_64")
+    with pytest.raises(SldlError, match="checksum"):
+        ensure_sldl(
+            tmp_path / "bin",
+            platform=plat,
+            fetch=lambda _url: blob,
+            expected_sha256="0" * 64,
+        )
+
+
+def test_ensure_sldl_checksum_match_ok(tmp_path: Path) -> None:
+    blob = _fake_zip()
+    plat = detect_platform(system="Linux", machine="x86_64")
+    binary = ensure_sldl(
+        tmp_path / "bin", platform=plat, fetch=lambda _url: blob, expected_sha256=hash_bytes(blob)
+    )
+    assert binary.exists()
+
+
+# --------------------------------------------------------------------------- #
+# Invocation rendering
+# --------------------------------------------------------------------------- #
+
+
+def test_render_invocation_includes_source_and_format(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    entry = WatchlistEntry(source="spotify://playlist/x")
+    inv = render_invocation(
+        binary=Path("/bin/sldl"),
+        entry=entry,
+        settings=settings,
+        secrets=Secrets(),
+        output_dir=tmp_path / "out",
+        index_path=tmp_path / "i.csv",
+    )
+    assert "spotify://playlist/x" in inv.argv
+    assert "--pref-format" in inv.argv
+    assert "flac" in inv.argv
+
+
+def test_render_invocation_extra_args_last(tmp_path: Path) -> None:
+    settings = Settings.model_validate(
+        {"library": {"path": str(tmp_path)}, "sync": {"extra_args": ["--fast-search", "--debug"]}}
+    )
+    inv = render_invocation(
+        binary=Path("/bin/sldl"),
+        entry=WatchlistEntry(source="q"),
+        settings=settings,
+        secrets=Secrets(),
+        output_dir=tmp_path,
+        index_path=tmp_path / "i.csv",
+    )
+    assert inv.argv[-2:] == ["--fast-search", "--debug"]
+
+
+def test_render_invocation_credentials_never_in_argv(tmp_path: Path) -> None:
+    secrets = Secrets(slsk_user="dj", slsk_pass="hunter2")
+    inv = render_invocation(
+        binary=Path("/bin/sldl"),
+        entry=WatchlistEntry(source="q"),
+        settings=_settings(tmp_path),
+        secrets=secrets,
+        output_dir=tmp_path,
+        index_path=tmp_path / "i.csv",
+    )
+    assert "hunter2" not in inv.argv and "dj" not in inv.argv
+    assert inv.env["SLSK_USER"] == "dj" and inv.env["SLSK_PASS"] == "hunter2"
+
+
+def test_render_invocation_per_source_override(tmp_path: Path) -> None:
+    entry = WatchlistEntry(source="q", overrides={"preferred_format": "mp3"})
+    inv = render_invocation(
+        binary=Path("/bin/sldl"),
+        entry=entry,
+        settings=_settings(tmp_path),
+        secrets=Secrets(),
+        output_dir=tmp_path,
+        index_path=tmp_path / "i.csv",
+    )
+    assert "mp3" in inv.argv and "flac" not in inv.argv
+
+
+# --------------------------------------------------------------------------- #
+# Index parsing
+# --------------------------------------------------------------------------- #
+
+_INDEX_CSV = """filepath,artist,album,title,state
+song_a.flac,Bicep,Isles,Apricots,Downloaded
+song_b.mp3,Four Tet,Sixteen Oceans,Baby,Downloaded
+,Unknown,,Missing,Failed
+song_c.flac,Jamie xx,In Waves,Treat Each Other Right,NotFound
+"""
+
+
+def test_parse_index_flags_success_and_failure() -> None:
+    entries = parse_index(_INDEX_CSV)
+    # The blank-filepath row is skipped entirely.
+    assert len(entries) == 3
+    by_path = {e.filepath: e for e in entries}
+    assert by_path["song_a.flac"].succeeded is True
+    assert by_path["song_a.flac"].artist == "Bicep"
+    assert by_path["song_c.flac"].succeeded is False
+
+
+def test_parse_index_tolerates_column_aliases() -> None:
+    csv_text = "path,track,status\nx.flac,Some Title,completed\n"
+    entries = parse_index(csv_text)
+    assert entries[0].filepath == "x.flac"
+    assert entries[0].title == "Some Title"
+    assert entries[0].succeeded is True
+
+
+# --------------------------------------------------------------------------- #
+# Full sync (sldl execution mocked)
+# --------------------------------------------------------------------------- #
+
+
+def _make_runner(downloads: dict[str, bytes], index_csv: str, returncode: int = 0):
+    """A fake sldl: drops files into output_dir and writes the index csv."""
+
+    def runner(argv: list[str], *, env, cwd=None) -> int:
+        output_dir = Path(argv[argv.index("--path") + 1])
+        index_path = Path(argv[argv.index("--index-path") + 1])
+        for name, data in downloads.items():
+            (output_dir / name).write_bytes(data)
+        index_path.write_text(index_csv, encoding="utf-8")
+        return returncode
+
+    return runner
+
+
+def test_run_sync_ingests_downloads(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    settings = _settings(tmp_path)
+    entries = [WatchlistEntry(source="spotify://p1", name="P1")]
+    index_csv = "filepath,artist,title,state\na.flac,Bicep,Apricots,Downloaded\n"
+    runner = _make_runner({"a.flac": b"FLACDATA"}, index_csv)
+
+    summary = run_sync(
+        db,
+        settings=settings,
+        entries=entries,
+        secrets=Secrets(),
+        binary=tmp_path / "sldl",
+        output_dir=tmp_path / "out",
+        runner=runner,
+    )
+
+    assert summary.added == 1 and summary.failed == 0
+    tracks = db.tracks_by_status(TrackStatus.DOWNLOADED)
+    assert len(tracks) == 1
+    assert tracks[0].artist == "Bicep" and tracks[0].format == "flac"
+    # Sync run recorded.
+    last = db.last_sync_run()
+    assert last is not None and last.added == 1
+
+
+def test_run_sync_is_idempotent_on_rerun(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    settings = _settings(tmp_path)
+    entries = [WatchlistEntry(source="spotify://p1")]
+    index_csv = "filepath,artist,title,state\na.flac,Bicep,Apricots,Downloaded\n"
+    runner = _make_runner({"a.flac": b"SAME-BYTES"}, index_csv)
+    common = dict(
+        settings=settings,
+        entries=entries,
+        secrets=Secrets(),
+        binary=tmp_path / "sldl",
+        output_dir=tmp_path / "out",
+        runner=runner,
+    )
+
+    run_sync(db, **common)
+    run_sync(db, **common)  # identical content -> same hash -> no duplicate row
+    assert db.conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
+
+
+def test_run_sync_counts_failures(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    settings = _settings(tmp_path)
+    entries = [WatchlistEntry(source="q")]
+    index_csv = (
+        "filepath,artist,title,state\n"
+        "ok.flac,A,Good,Downloaded\n"
+        "bad.flac,B,Bad,NotFound\n"
+    )
+    runner = _make_runner({"ok.flac": b"OK"}, index_csv)  # bad.flac never written
+    summary = run_sync(
+        db,
+        settings=settings,
+        entries=entries,
+        secrets=Secrets(),
+        binary=tmp_path / "sldl",
+        output_dir=tmp_path / "out",
+        runner=runner,
+    )
+    assert summary.added == 1
+    assert summary.failed == 1
+
+
+def test_run_sync_records_membership(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    settings = _settings(tmp_path)
+    entries = [WatchlistEntry(source="spotify://p1", name="Crate")]
+    index_csv = "filepath,artist,title,state\na.flac,Bicep,Apricots,Downloaded\n"
+    runner = _make_runner({"a.flac": b"X"}, index_csv)
+    run_sync(
+        db,
+        settings=settings,
+        entries=entries,
+        secrets=Secrets(),
+        binary=tmp_path / "sldl",
+        output_dir=tmp_path / "out",
+        runner=runner,
+    )
+    playlist_id = db.upsert_playlist("spotify://p1")
+    assert len(db.tracks_in_playlist(playlist_id)) == 1
