@@ -1,0 +1,454 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""SQLite schema, migrations, and a typed data-access layer (PRD §6).
+
+SQLite is the single source of truth for pipeline state. The sldl ``_index.csv``
+is treated as sldl's scratch file — parsed (Phase 3) but never authoritative.
+
+Idempotency (golden rule #6) is enforced here: tracks are keyed by
+``content_hash`` so renames/moves/re-rips never create duplicates or trigger
+redundant re-analysis, and ``upsert_track`` never downgrades a track's status.
+
+Migrations are an append-only list indexed by a ``schema_version`` row, so a
+new table (e.g. the v0.2 ``queue``) is added as the next migration without
+touching earlier ones.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+__all__ = [
+    "Analysis",
+    "Database",
+    "Playlist",
+    "SyncRun",
+    "Track",
+    "TrackStatus",
+    "connect",
+]
+
+
+class TrackStatus(StrEnum):
+    """Lifecycle of a track through the pipeline."""
+
+    DOWNLOADED = "downloaded"
+    ANALYZED = "analyzed"
+    TAGGED = "tagged"
+
+
+# --------------------------------------------------------------------------- #
+# Row dataclasses (typed views over query results)
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class Track:
+    id: int
+    content_hash: str
+    filepath: str
+    title: str | None
+    artist: str | None
+    album: str | None
+    format: str | None
+    status: str
+    added_at: str
+
+
+@dataclass(frozen=True)
+class Analysis:
+    track_id: int
+    bpm: float | None
+    key: str | None
+    camelot: str | None
+    energy: int | None
+    genre: str | None
+    mood: str | None
+    danceability: float | None
+    analyzer_version: str
+    analyzed_at: str
+
+
+@dataclass(frozen=True)
+class Playlist:
+    id: int
+    source: str
+    name: str | None
+    last_synced: str | None
+
+
+@dataclass(frozen=True)
+class SyncRun:
+    id: int
+    started_at: str
+    finished_at: str | None
+    added: int
+    failed: int
+
+
+# --------------------------------------------------------------------------- #
+# Migrations (append-only; index == position in this list)
+# --------------------------------------------------------------------------- #
+
+_MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = []
+
+
+def _migration(fn: Callable[[sqlite3.Connection], None]) -> Callable[[sqlite3.Connection], None]:
+    _MIGRATIONS.append(fn)
+    return fn
+
+
+@_migration
+def _m0001_initial(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE tracks (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            content_hash TEXT    NOT NULL UNIQUE,
+            filepath     TEXT    NOT NULL,
+            title        TEXT,
+            artist       TEXT,
+            album        TEXT,
+            format       TEXT,
+            status       TEXT    NOT NULL DEFAULT 'downloaded',
+            added_at     TEXT    NOT NULL
+        );
+        CREATE INDEX idx_tracks_status ON tracks(status);
+
+        CREATE TABLE analysis (
+            track_id         INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+            bpm              REAL,
+            key              TEXT,
+            camelot          TEXT,
+            energy           INTEGER,
+            genre            TEXT,
+            mood             TEXT,
+            danceability     REAL,
+            analyzer_version TEXT NOT NULL,
+            analyzed_at      TEXT NOT NULL
+        );
+
+        CREATE TABLE playlists (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            source      TEXT NOT NULL UNIQUE,
+            name        TEXT,
+            last_synced TEXT
+        );
+
+        CREATE TABLE playlist_tracks (
+            playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+            track_id    INTEGER NOT NULL REFERENCES tracks(id)    ON DELETE CASCADE,
+            PRIMARY KEY (playlist_id, track_id)
+        );
+
+        CREATE TABLE sync_runs (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            started_at  TEXT NOT NULL,
+            finished_at TEXT,
+            added       INTEGER NOT NULL DEFAULT 0,
+            failed      INTEGER NOT NULL DEFAULT 0
+        );
+        """
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Connection + migration
+# --------------------------------------------------------------------------- #
+
+
+def _utcnow() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def connect(path: Path | str) -> sqlite3.Connection:
+    """Open a connection with foreign keys on and row access by name.
+
+    ``:memory:`` is accepted for tests. The parent directory is created for
+    on-disk databases.
+    """
+    if path != ":memory:":
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def _current_version(conn: sqlite3.Connection) -> int:
+    conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
+    row = conn.execute("SELECT version FROM schema_version").fetchone()
+    return int(row[0]) if row is not None else 0
+
+
+def _set_version(conn: sqlite3.Connection, version: int) -> None:
+    conn.execute("DELETE FROM schema_version")
+    conn.execute("INSERT INTO schema_version (version) VALUES (?)", (version,))
+
+
+def migrate(conn: sqlite3.Connection) -> int:
+    """Apply any pending migrations in order. Returns the resulting version."""
+    current = _current_version(conn)
+    for index in range(current, len(_MIGRATIONS)):
+        _MIGRATIONS[index](conn)
+        _set_version(conn, index + 1)
+    conn.commit()
+    return len(_MIGRATIONS)
+
+
+# --------------------------------------------------------------------------- #
+# Data-access layer
+# --------------------------------------------------------------------------- #
+
+
+class Database:
+    """Typed DAL over a SQLite connection. Migrations run on construction."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+        migrate(self.conn)
+
+    @classmethod
+    def open(cls, path: Path | str) -> Database:
+        return cls(connect(path))
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def __enter__(self) -> Database:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Atomic block: commit on success, roll back on exception."""
+        try:
+            yield self.conn
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+
+    # -- tracks ----------------------------------------------------------- #
+
+    def upsert_track(
+        self,
+        *,
+        content_hash: str,
+        filepath: str,
+        title: str | None = None,
+        artist: str | None = None,
+        album: str | None = None,
+        format: str | None = None,
+        status: TrackStatus | str = TrackStatus.DOWNLOADED,
+    ) -> int:
+        """Insert a track or update its metadata, keyed by ``content_hash``.
+
+        Idempotent: a second call with the same hash updates mutable metadata
+        but preserves the existing ``id``, ``added_at``, and — importantly —
+        ``status`` (so re-ingest never demotes an analyzed/tagged track).
+        """
+        status_val = status.value if isinstance(status, TrackStatus) else status
+        cur = self.conn.execute(
+            """
+            INSERT INTO tracks (content_hash, filepath, title, artist, album, format, status,
+                                added_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(content_hash) DO UPDATE SET
+                filepath = excluded.filepath,
+                title    = COALESCE(excluded.title, tracks.title),
+                artist   = COALESCE(excluded.artist, tracks.artist),
+                album    = COALESCE(excluded.album, tracks.album),
+                format   = COALESCE(excluded.format, tracks.format)
+            RETURNING id
+            """,
+            (content_hash, filepath, title, artist, album, format, status_val, _utcnow()),
+        )
+        track_id = int(cur.fetchone()[0])
+        self.conn.commit()
+        return track_id
+
+    def get_track(self, track_id: int) -> Track | None:
+        row = self.conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+        return _to_track(row)
+
+    def get_track_by_hash(self, content_hash: str) -> Track | None:
+        row = self.conn.execute(
+            "SELECT * FROM tracks WHERE content_hash = ?", (content_hash,)
+        ).fetchone()
+        return _to_track(row)
+
+    def set_status(self, track_id: int, status: TrackStatus | str) -> None:
+        status_val = status.value if isinstance(status, TrackStatus) else status
+        self.conn.execute("UPDATE tracks SET status = ? WHERE id = ?", (status_val, track_id))
+        self.conn.commit()
+
+    def tracks_by_status(self, status: TrackStatus | str) -> list[Track]:
+        status_val = status.value if isinstance(status, TrackStatus) else status
+        rows = self.conn.execute(
+            "SELECT * FROM tracks WHERE status = ? ORDER BY id", (status_val,)
+        ).fetchall()
+        return [t for t in (_to_track(r) for r in rows) if t is not None]
+
+    def status_counts(self) -> dict[str, int]:
+        """Map of status -> count, with every known status present (zero-filled)."""
+        counts = {s.value: 0 for s in TrackStatus}
+        for row in self.conn.execute("SELECT status, COUNT(*) AS n FROM tracks GROUP BY status"):
+            counts[row["status"]] = int(row["n"])
+        return counts
+
+    # -- analysis --------------------------------------------------------- #
+
+    def record_analysis(
+        self,
+        track_id: int,
+        *,
+        analyzer_version: str,
+        bpm: float | None = None,
+        key: str | None = None,
+        camelot: str | None = None,
+        energy: int | None = None,
+        genre: str | None = None,
+        mood: str | None = None,
+        danceability: float | None = None,
+    ) -> None:
+        """Insert/replace the single analysis row for a track."""
+        self.conn.execute(
+            """
+            INSERT INTO analysis (track_id, bpm, key, camelot, energy, genre, mood,
+                                  danceability, analyzer_version, analyzed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(track_id) DO UPDATE SET
+                bpm = excluded.bpm, key = excluded.key, camelot = excluded.camelot,
+                energy = excluded.energy, genre = excluded.genre, mood = excluded.mood,
+                danceability = excluded.danceability,
+                analyzer_version = excluded.analyzer_version,
+                analyzed_at = excluded.analyzed_at
+            """,
+            (
+                track_id, bpm, key, camelot, energy, genre, mood, danceability,
+                analyzer_version, _utcnow(),
+            ),
+        )
+        self.conn.commit()
+
+    def get_analysis(self, track_id: int) -> Analysis | None:
+        row = self.conn.execute(
+            "SELECT * FROM analysis WHERE track_id = ?", (track_id,)
+        ).fetchone()
+        return _to_analysis(row)
+
+    def tracks_needing_analysis(self, analyzer_version: str) -> list[Track]:
+        """Downloaded tracks, plus any whose analysis predates the current version."""
+        rows = self.conn.execute(
+            """
+            SELECT t.* FROM tracks t
+            LEFT JOIN analysis a ON a.track_id = t.id
+            WHERE t.status = ?
+               OR a.track_id IS NULL
+               OR a.analyzer_version != ?
+            ORDER BY t.id
+            """,
+            (TrackStatus.DOWNLOADED.value, analyzer_version),
+        ).fetchall()
+        return [t for t in (_to_track(r) for r in rows) if t is not None]
+
+    # -- playlists / membership ------------------------------------------ #
+
+    def upsert_playlist(self, source: str, name: str | None = None) -> int:
+        cur = self.conn.execute(
+            """
+            INSERT INTO playlists (source, name) VALUES (?, ?)
+            ON CONFLICT(source) DO UPDATE SET name = COALESCE(excluded.name, playlists.name)
+            RETURNING id
+            """,
+            (source, name),
+        )
+        playlist_id = int(cur.fetchone()[0])
+        self.conn.commit()
+        return playlist_id
+
+    def mark_playlist_synced(self, playlist_id: int) -> None:
+        self.conn.execute(
+            "UPDATE playlists SET last_synced = ? WHERE id = ?", (_utcnow(), playlist_id)
+        )
+        self.conn.commit()
+
+    def add_membership(self, playlist_id: int, track_id: int) -> None:
+        """Record that a track belongs to a playlist (idempotent)."""
+        self.conn.execute(
+            "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id) VALUES (?, ?)",
+            (playlist_id, track_id),
+        )
+        self.conn.commit()
+
+    def tracks_in_playlist(self, playlist_id: int) -> list[Track]:
+        rows = self.conn.execute(
+            """
+            SELECT t.* FROM tracks t
+            JOIN playlist_tracks pt ON pt.track_id = t.id
+            WHERE pt.playlist_id = ? ORDER BY t.id
+            """,
+            (playlist_id,),
+        ).fetchall()
+        return [t for t in (_to_track(r) for r in rows) if t is not None]
+
+    # -- sync runs -------------------------------------------------------- #
+
+    def start_sync_run(self) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO sync_runs (started_at) VALUES (?) RETURNING id", (_utcnow(),)
+        )
+        run_id = int(cur.fetchone()[0])
+        self.conn.commit()
+        return run_id
+
+    def finish_sync_run(self, run_id: int, *, added: int, failed: int) -> None:
+        self.conn.execute(
+            "UPDATE sync_runs SET finished_at = ?, added = ?, failed = ? WHERE id = ?",
+            (_utcnow(), added, failed, run_id),
+        )
+        self.conn.commit()
+
+    def last_sync_run(self) -> SyncRun | None:
+        row = self.conn.execute(
+            "SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        return _to_sync_run(row)
+
+
+# --------------------------------------------------------------------------- #
+# Row -> dataclass helpers
+# --------------------------------------------------------------------------- #
+
+
+def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    return dict(row) if row is not None else None
+
+
+def _to_track(row: sqlite3.Row | None) -> Track | None:
+    d = _row(row)
+    return Track(**d) if d is not None else None
+
+
+def _to_analysis(row: sqlite3.Row | None) -> Analysis | None:
+    d = _row(row)
+    return Analysis(**d) if d is not None else None
+
+
+def _to_playlist(row: sqlite3.Row | None) -> Playlist | None:
+    d = _row(row)
+    return Playlist(**d) if d is not None else None
+
+
+def _to_sync_run(row: sqlite3.Row | None) -> SyncRun | None:
+    d = _row(row)
+    return SyncRun(**d) if d is not None else None
