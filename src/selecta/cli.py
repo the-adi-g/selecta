@@ -34,7 +34,11 @@ from selecta.db import Database, TrackStatus
 
 app = typer.Typer(
     name=APP_NAME,
-    help=f"{APP_NAME} — automate a DJ music pipeline: sync → library → analyze → tag.",
+    help=(
+        f"{APP_NAME} — automate a DJ music pipeline: Spotify/queries → Soulseek "
+        "download → dedup → analyze (BPM/key/energy/genre/mood) → tag for rekordbox.\n\n"
+        f"First time? Run '{APP_NAME} init', then '{APP_NAME} doctor', then '{APP_NAME} run'."
+    ),
     no_args_is_help=True,
     add_completion=False,
 )
@@ -96,11 +100,19 @@ def _ctx(ctx: typer.Context) -> AppContext:
 
 
 def _settings(app_ctx: AppContext) -> Settings:
+    if not app_ctx.paths.settings_file.exists():
+        console.print(
+            f"[yellow]No config found[/yellow] at {app_ctx.paths.settings_file}.\n"
+            f"Run [bold]{APP_NAME} init[/bold] to set things up (takes a minute)."
+        )
+        raise typer.Exit(code=2)
     try:
         return load_settings(app_ctx.paths.config_dir)
     except ConfigError as exc:
         console.print(f"[red]Configuration error:[/red]\n{exc}")
-        console.print(f"Run [bold]{APP_NAME} init[/bold] to create a config.")
+        console.print(
+            f"Fix {app_ctx.paths.settings_file}, or re-run [bold]{APP_NAME} init[/bold]."
+        )
         raise typer.Exit(code=2) from exc
 
 
@@ -122,6 +134,8 @@ def version() -> None:
 @app.command()
 def init(ctx: typer.Context) -> None:
     """Interactive first-run setup: write settings.yaml, watchlist.yaml, .env."""
+    from rich.panel import Panel
+
     from selecta.wizard import WizardIO, run_wizard
 
     app_ctx = _ctx(ctx)
@@ -129,13 +143,27 @@ def init(ctx: typer.Context) -> None:
         ask=lambda prompt, default: typer.prompt(prompt, default=default),
         ask_secret=lambda prompt: typer.prompt(prompt, hide_input=True, default=""),
         confirm=lambda prompt, default: typer.confirm(prompt, default=default),
+        say=lambda message: console.print(f"[dim]{message}[/dim]"),
     )
     settings = run_wizard(app_ctx.paths, io)
+
+    paths = app_ctx.paths
     console.print(
-        f"[green]Wrote config to[/green] {app_ctx.paths.config_dir}. "
-        f"Library: {settings.library.path}"
+        Panel.fit(
+            f"[green]Setup complete![/green]\n\n"
+            f"  settings  {paths.settings_file}\n"
+            f"  watchlist {paths.watchlist_file}\n"
+            f"  secrets   {paths.env_file}  [dim](keep private)[/dim]\n"
+            f"  library   {settings.library.path}\n\n"
+            f"[bold]Next steps[/bold]\n"
+            f"  1. [bold]{APP_NAME} doctor[/bold]            check your environment\n"
+            f"  2. [bold]{APP_NAME} add <url|query>[/bold]   add a playlist or track\n"
+            f"  3. [bold]{APP_NAME} run[/bold]               download → analyze → tag\n\n"
+            f"[dim]Tip: tweak settings.yaml for format/key options; pass extra sldl\n"
+            f"flags via sync.extra_args there. See docs/ for the full reference.[/dim]",
+            title=f"{APP_NAME} init",
+        )
     )
-    console.print(f"Next: [bold]{APP_NAME} doctor[/bold], then [bold]{APP_NAME} add <url>[/bold].")
 
 
 @app.command()
@@ -152,6 +180,8 @@ def doctor(ctx: typer.Context) -> None:
     secrets_env = _secrets_env(app_ctx)
     results = run_checks(app_ctx.paths, settings, env=secrets_env)
 
+    from rich.markup import escape
+
     table = Table(title=f"{APP_NAME} doctor")
     table.add_column("Check")
     table.add_column("Status")
@@ -159,13 +189,26 @@ def doctor(ctx: typer.Context) -> None:
     for r in results:
         mark = "[green]ok[/green]" if r.ok else "[red]MISSING[/red]"
         req = "" if r.required else " (optional)"
-        table.add_row(f"{r.name}{req}", mark, "" if r.ok else r.fix)
+        # Fix strings can contain brackets (e.g. selecta[analysis]); escape them
+        # so Rich doesn't treat them as markup tags.
+        table.add_row(f"{escape(r.name)}{req}", mark, "" if r.ok else escape(r.fix))
     console.print(table)
 
+    if settings is None:
+        console.print(
+            f"[yellow]No config yet.[/yellow] Run [bold]{APP_NAME} init[/bold] to create one "
+            "(the library-writable check is skipped until then)."
+        )
     if not all_required_ok(results):
-        console.print("[red]Some required dependencies are missing.[/red]")
+        console.print(
+            "[red]Some required dependencies are missing.[/red] "
+            "Install the ones marked MISSING above, then re-run doctor."
+        )
         raise typer.Exit(code=1)
-    console.print("[green]All required checks passed.[/green]")
+    console.print(
+        f"[green]All required checks passed — you're ready.[/green] "
+        f"Try [bold]{APP_NAME} run[/bold]."
+    )
 
 
 def _secrets_env(app_ctx: AppContext) -> dict[str, str]:

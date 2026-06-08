@@ -135,8 +135,22 @@ def test_dedup_dry_run(env: tuple[Path, Path, list[str]]) -> None:
 
 
 def test_missing_config_is_friendly_error(tmp_path: Path) -> None:
-    # No settings.yaml -> library.path required -> friendly exit, not a traceback.
+    # No settings.yaml -> a friendly nudge to run init, not a traceback.
     flags = ["--config", str(tmp_path / "nope"), "--data", str(tmp_path / "d")]
+    result = runner.invoke(app, [*flags, "tag"])
+    assert result.exit_code == 2
+    assert "No config found" in result.output
+    assert "init" in result.output
+
+
+def test_invalid_config_is_friendly_error(tmp_path: Path) -> None:
+    # A present-but-broken settings.yaml reports the validation error clearly.
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "settings.yaml").write_text(
+        "analysis:\n  key_backend: banana\n", encoding="utf-8"
+    )
+    flags = ["--config", str(config_dir), "--data", str(tmp_path / "d")]
     result = runner.invoke(app, [*flags, "tag"])
     assert result.exit_code == 2
     assert "Configuration error" in result.output

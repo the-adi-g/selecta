@@ -112,6 +112,8 @@ def test_wizard_writes_all_three_files(tmp_path: Path) -> None:
             "Preferred format": "flac",
             "Key backend": "essentia",
             "Soulseek username": "dj",
+            "Run mode": "manual",
+            "name_format": "{artist} - {title}",
         },
         secrets={"Soulseek password": "hunter2"},
         confirms={"Transcode": True, "Spotify": False},
@@ -127,6 +129,11 @@ def test_wizard_writes_all_three_files(tmp_path: Path) -> None:
     assert loaded.library.path == Path(tmp_path / "music")
     assert loaded.analysis.key_backend == "essentia"
     assert settings.sync.preferred_format == "flac"
+
+    # The generated file is self-documenting and points at extra sldl config.
+    text = paths.settings_file.read_text()
+    assert "Extra sldl configuration goes here" in text
+    assert "extra_args" in text
 
 
 def test_wizard_secrets_go_only_to_env_and_are_private(tmp_path: Path) -> None:

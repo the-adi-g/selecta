@@ -2,10 +2,14 @@
 """Interactive first-run setup for ``selecta init`` (PRD §8, §12).
 
 Generates the three config layers — ``settings.yaml``, ``watchlist.yaml``,
-``.env`` — from the user's answers. The prompting functions are injected so the
-file-writing logic is unit-testable with scripted input, and so secrets are
-collected via a no-echo prompt and written only to a ``0600`` ``.env`` (never
-to YAML, never to the terminal).
+``.env`` — from the user's answers, with friendly explanations along the way.
+The prompting/printing functions are injected so the file-writing logic is
+unit-testable with scripted input, and so secrets are collected via a no-echo
+prompt and written only to a ``0600`` ``.env`` (never YAML, never the terminal).
+
+The generated ``settings.yaml`` is **self-documenting** — it carries inline
+comments (including where to add extra sldl flags) so the user can refine it
+later without reading the docs.
 """
 
 from __future__ import annotations
@@ -23,15 +27,19 @@ __all__ = ["WizardIO", "run_wizard"]
 Ask = Callable[[str, str], str]  # (prompt, default) -> answer
 AskSecret = Callable[[str], str]  # (prompt) -> secret
 Confirm = Callable[[str, bool], bool]  # (prompt, default) -> bool
+Say = Callable[[str], None]  # (message) -> None  (explanatory output)
 
 
 class WizardIO:
-    """Bundle of injected prompt callables (defaults bind to Typer at the CLI)."""
+    """Bundle of injected prompt/printer callables (bound to Typer at the CLI)."""
 
-    def __init__(self, ask: Ask, ask_secret: AskSecret, confirm: Confirm) -> None:
+    def __init__(
+        self, ask: Ask, ask_secret: AskSecret, confirm: Confirm, say: Say | None = None
+    ) -> None:
         self.ask = ask
         self.ask_secret = ask_secret
         self.confirm = confirm
+        self.say = say or (lambda _message: None)
 
 
 def run_wizard(paths: AppPaths, io: WizardIO) -> Settings:
@@ -41,12 +49,21 @@ def run_wizard(paths: AppPaths, io: WizardIO) -> Settings:
     """
     paths.config_dir.mkdir(parents=True, exist_ok=True)
 
+    io.say(
+        "Welcome to selecta — it turns Spotify playlists (or loose track names) into\n"
+        "downloaded, analyzed, and tagged files ready for rekordbox.\n"
+        "This wizard sets up three files; you can edit them any time.\n"
+    )
+
+    io.say("1/3  Library — where your organized music collection will live.")
     library_path = io.ask("Library path", str(paths.data_dir / "library"))
+    name_format = io.ask("Filename layout (tokens: {artist} {title} {album})", "{artist} - {title}")
+    transcode = io.confirm("Transcode WAV → FLAC on import? (WAV can't hold tags)", True)
+
+    io.say("\n2/3  Analysis — what to compute for each track.")
     preferred_format = io.ask("Preferred format (flac/mp3)", "flac")
-    name_format = io.ask("Filename layout", "{artist} - {title}")
-    transcode = io.confirm("Transcode WAV → FLAC on ingest?", True)
-    key_backend = io.ask("Key backend (keyfinder/essentia)", "keyfinder")
-    schedule_mode = io.ask("Run mode (manual/timer)", "manual")
+    key_backend = io.ask("Key backend (keyfinder = best; essentia = no extra install)", "keyfinder")
+    schedule_mode = io.ask("Run mode (manual = you run it; timer = scheduled)", "manual")
 
     settings = Settings.model_validate(
         {
@@ -63,11 +80,15 @@ def run_wizard(paths: AppPaths, io: WizardIO) -> Settings:
     _write_settings(paths.settings_file, settings)
     _write_empty_watchlist(paths.watchlist_file)
 
-    # Secrets — collected without echo, written to a private .env.
-    slsk_user = io.ask("Soulseek username", "")
+    io.say(
+        "\n3/3  Credentials — stored only in .env (never committed, never shown).\n"
+        "     A dedicated Soulseek account is recommended."
+    )
+    slsk_user = io.ask("Soulseek username (leave blank to add later)", "")
     slsk_pass = io.ask_secret("Soulseek password") if slsk_user else ""
     spotify_id = spotify_secret = ""
-    if io.confirm("Configure Spotify playlist reading?", False):
+    if io.confirm("Set up Spotify playlist reading now? (optional)", False):
+        io.say("     Create an app at https://developer.spotify.com/dashboard for these.")
         spotify_id = io.ask("Spotify client ID", "")
         spotify_secret = io.ask_secret("Spotify client secret")
     _write_env(
@@ -82,17 +103,62 @@ def run_wizard(paths: AppPaths, io: WizardIO) -> Settings:
     return settings
 
 
-def _write_settings(path: Path, settings: Settings) -> None:
-    payload = settings.model_dump(mode="json")
-    path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+def _write_settings(path: Path, s: Settings) -> None:
+    """Write a self-documenting settings.yaml with the user's chosen values."""
+    fallbacks = yaml.safe_dump(s.sync.fallback_formats, default_flow_style=True).strip()
+    text = f"""\
+# selecta settings — edit any time. Precedence:
+#   overrides > SELECTA_* env vars > this file > built-in defaults.
+# Secrets live in .env, never here.
+
+library:
+  path: "{s.library.path}"          # root of your organized library
+  # name_format tokens: {{artist}} {{title}} {{album}} {{key}} {{bpm}}; a "/" makes subdirs
+  name_format: "{s.library.name_format}"
+  transcode_wav_to_flac: {str(s.library.transcode_wav_to_flac).lower()}   # WAV has no tag container
+
+sync:
+  preferred_format: {s.sync.preferred_format}
+  fallback_formats: {fallbacks}
+  min_bitrate_kbps: {s.sync.min_bitrate_kbps}
+  sldl_release: null            # null = use the pinned default
+  # >>> Extra sldl configuration goes here <<<
+  # Any flag selecta doesn't surface can be passed straight through to sldl,
+  # e.g.  extra_args: ["--desperate", "--fast-search"]
+  extra_args: []
+
+analysis:
+  bpm: true
+  key: true
+  energy: true
+  genre: true
+  mood: true
+  key_backend: {s.analysis.key_backend}     # keyfinder | essentia
+  analyzer_version: "{s.analysis.analyzer_version}"   # bump to force re-analysis
+
+schedule:
+  mode: {s.schedule.mode}              # manual | timer
+  interval_minutes: {s.schedule.interval_minutes}
+
+tagging:
+  # Map raw model labels (lower-cased) to your own DJ vocabulary; merges over defaults.
+  genre_vocab: {{}}   # e.g. {{"liquid funk": "DnB"}}
+  mood_vocab: {{}}    # e.g. {{"party": "Peak"}}
+"""
+    path.write_text(text, encoding="utf-8")
 
 
 def _write_empty_watchlist(path: Path) -> None:
     if not path.exists():
-        path.write_text(yaml.safe_dump({"entries": []}, sort_keys=False), encoding="utf-8")
+        path.write_text(
+            "# Sources selecta polls every run. Manage with `selecta add <url|query>`.\n"
+            "entries: []\n",
+            encoding="utf-8",
+        )
 
 
 def _write_env(path: Path, values: dict[str, str]) -> None:
-    lines = [f"{key}={value}" for key, value in values.items()]
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    header = "# selecta secrets — never commit. Never pass these as CLI flags.\n"
+    body = "\n".join(f"{key}={value}" for key, value in values.items())
+    path.write_text(header + body + "\n", encoding="utf-8")
     os.chmod(path, 0o600)  # secrets must not be world-readable
