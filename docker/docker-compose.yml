@@ -1,0 +1,34 @@
+# selecta — containerised run path (PRD §9, §13).
+#
+# Usage (from the docker/ directory):
+#   1. Put your filled-in .env next to this file (see ../.env.example).
+#   2. Edit config/watchlist.yaml (or run `selecta init` once in the container).
+#   3. docker compose run --rm selecta run
+#
+# The SQLite db, downloaded sldl binary, model cache, and the library all live
+# under the mounted ./data volume so they survive container rebuilds.
+services:
+  selecta:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: selecta:latest
+    env_file:
+      - .env
+    volumes:
+      - ./config:/config
+      - ./data:/data
+    command: ["run"]
+    restart: "no"
+
+  # v0.2 on-the-go ingestion — the always-on Telegram listener (PRD §15.4).
+  # Uncomment once `selecta listen` is implemented (Phase 13).
+  # selecta-listen:
+  #   image: selecta:latest
+  #   env_file:
+  #     - .env
+  #   volumes:
+  #     - ./config:/config
+  #     - ./data:/data
+  #   command: ["listen"]
+  #   restart: unless-stopped

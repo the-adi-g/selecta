@@ -1,0 +1,11 @@
+# systemd timer: run selecta on an interval (PRD §9). Pairs with selecta.service.
+[Unit]
+Description=Run selecta periodically
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=6h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

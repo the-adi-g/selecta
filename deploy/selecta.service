@@ -1,0 +1,17 @@
+# systemd service: one selecta pipeline run (PRD §9). Install as a *user* unit:
+#   cp deploy/selecta.{service,timer} ~/.config/systemd/user/
+#   systemctl --user enable --now selecta.timer
+#
+# Adjust ExecStart to your install (native: the venv's selecta; or a docker run).
+[Unit]
+Description=selecta DJ music pipeline run
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Native install (uv/pip): point at the installed console script.
+ExecStart=%h/.local/bin/selecta run
+# Paths derive from APP_NAME; override here if you keep config/data elsewhere.
+Environment=SELECTA_CONFIG_DIR=%h/.config/selecta
+Environment=SELECTA_DATA_DIR=%h/.local/share/selecta
