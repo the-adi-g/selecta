@@ -28,6 +28,9 @@ __all__ = [
     "Analysis",
     "Database",
     "Playlist",
+    "QueueItem",
+    "QueueStatus",
+    "SourceChannel",
     "SyncRun",
     "Track",
     "TrackStatus",
@@ -41,6 +44,35 @@ class TrackStatus(StrEnum):
     DOWNLOADED = "downloaded"
     ANALYZED = "analyzed"
     TAGGED = "tagged"
+
+
+class QueueStatus(StrEnum):
+    """Lifecycle of an on-the-go ingestion request (v0.2, PRD §15.3)."""
+
+    PENDING = "pending"
+    RESOLVING = "resolving"
+    ENQUEUED = "enqueued"
+    DOWNLOADING = "downloading"
+    DONE = "done"
+    FAILED = "failed"
+    DUPLICATE = "duplicate"
+
+
+# Statuses that still represent in-flight work (used for pre-search dedup).
+_ACTIVE_QUEUE_STATUSES = (
+    QueueStatus.PENDING,
+    QueueStatus.RESOLVING,
+    QueueStatus.ENQUEUED,
+    QueueStatus.DOWNLOADING,
+)
+
+
+class SourceChannel(StrEnum):
+    """Where an ingestion request came from (v0.2, PRD §15.3)."""
+
+    SPOTIFY_POLL = "spotify_poll"
+    TELEGRAM = "telegram"
+    CLI = "cli"
 
 
 # --------------------------------------------------------------------------- #
@@ -90,6 +122,19 @@ class SyncRun:
     finished_at: str | None
     added: int
     failed: int
+
+
+@dataclass(frozen=True)
+class QueueItem:
+    id: int
+    source_channel: str
+    raw_input: str
+    resolved_artist: str | None
+    resolved_title: str | None
+    spotify_uri: str | None
+    status: str
+    requested_at: str
+    note: str | None
 
 
 # --------------------------------------------------------------------------- #
@@ -154,6 +199,28 @@ def _m0001_initial(conn: sqlite3.Connection) -> None:
             added       INTEGER NOT NULL DEFAULT 0,
             failed      INTEGER NOT NULL DEFAULT 0
         );
+        """
+    )
+
+
+@_migration
+def _m0002_queue(conn: sqlite3.Connection) -> None:
+    # v0.2 on-the-go ingestion queue (PRD §15.3). Appended as migration #2 so
+    # existing v0.1 databases upgrade by running only this step.
+    conn.executescript(
+        """
+        CREATE TABLE queue (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_channel  TEXT NOT NULL,
+            raw_input       TEXT NOT NULL,
+            resolved_artist TEXT,
+            resolved_title  TEXT,
+            spotify_uri     TEXT,
+            status          TEXT NOT NULL DEFAULT 'pending',
+            requested_at    TEXT NOT NULL,
+            note            TEXT
+        );
+        CREATE INDEX idx_queue_status ON queue(status);
         """
     )
 
@@ -446,6 +513,82 @@ class Database:
         ).fetchone()
         return _to_sync_run(row)
 
+    # -- queue (v0.2) ----------------------------------------------------- #
+
+    def enqueue_raw(
+        self,
+        *,
+        source_channel: SourceChannel | str,
+        raw_input: str,
+        resolved_artist: str | None = None,
+        resolved_title: str | None = None,
+        spotify_uri: str | None = None,
+        status: QueueStatus | str = QueueStatus.PENDING,
+        note: str | None = None,
+    ) -> int:
+        """Insert a queue row and return its id (low-level; dedup lives above)."""
+        channel = (
+            source_channel.value
+            if isinstance(source_channel, SourceChannel)
+            else source_channel
+        )
+        status_val = status.value if isinstance(status, QueueStatus) else status
+        cur = self.conn.execute(
+            """
+            INSERT INTO queue (source_channel, raw_input, resolved_artist, resolved_title,
+                               spotify_uri, status, requested_at, note)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            RETURNING id
+            """,
+            (channel, raw_input, resolved_artist, resolved_title, spotify_uri,
+             status_val, _utcnow(), note),
+        )
+        queue_id = int(cur.fetchone()[0])
+        self.conn.commit()
+        return queue_id
+
+    def get_queue_item(self, queue_id: int) -> QueueItem | None:
+        row = self.conn.execute("SELECT * FROM queue WHERE id = ?", (queue_id,)).fetchone()
+        return _to_queue_item(row)
+
+    def queue_by_status(self, status: QueueStatus | str) -> list[QueueItem]:
+        status_val = status.value if isinstance(status, QueueStatus) else status
+        rows = self.conn.execute(
+            "SELECT * FROM queue WHERE status = ? ORDER BY id", (status_val,)
+        ).fetchall()
+        return [q for q in (_to_queue_item(r) for r in rows) if q is not None]
+
+    def active_queue_items(self) -> list[QueueItem]:
+        """Queue rows still representing in-flight work (for pre-search dedup)."""
+        placeholders = ", ".join("?" for _ in _ACTIVE_QUEUE_STATUSES)
+        rows = self.conn.execute(
+            f"SELECT * FROM queue WHERE status IN ({placeholders}) ORDER BY id",
+            tuple(s.value for s in _ACTIVE_QUEUE_STATUSES),
+        ).fetchall()
+        return [q for q in (_to_queue_item(r) for r in rows) if q is not None]
+
+    def set_queue_status(
+        self, queue_id: int, status: QueueStatus | str, *, note: str | None = None
+    ) -> None:
+        status_val = status.value if isinstance(status, QueueStatus) else status
+        if note is None:
+            self.conn.execute("UPDATE queue SET status = ? WHERE id = ?", (status_val, queue_id))
+        else:
+            self.conn.execute(
+                "UPDATE queue SET status = ?, note = ? WHERE id = ?", (status_val, note, queue_id)
+            )
+        self.conn.commit()
+
+    def queue_status_counts(self) -> dict[str, int]:
+        counts = {s.value: 0 for s in QueueStatus}
+        for row in self.conn.execute("SELECT status, COUNT(*) AS n FROM queue GROUP BY status"):
+            counts[row["status"]] = int(row["n"])
+        return counts
+
+    def all_tracks(self) -> list[Track]:
+        rows = self.conn.execute("SELECT * FROM tracks ORDER BY id").fetchall()
+        return [t for t in (_to_track(r) for r in rows) if t is not None]
+
 
 # --------------------------------------------------------------------------- #
 # Row -> dataclass helpers
@@ -474,3 +617,8 @@ def _to_playlist(row: sqlite3.Row | None) -> Playlist | None:
 def _to_sync_run(row: sqlite3.Row | None) -> SyncRun | None:
     d = _row(row)
     return SyncRun(**d) if d is not None else None
+
+
+def _to_queue_item(row: sqlite3.Row | None) -> QueueItem | None:
+    d = _row(row)
+    return QueueItem(**d) if d is not None else None

@@ -142,6 +142,30 @@ def test_missing_config_is_friendly_error(tmp_path: Path) -> None:
     assert "Configuration error" in result.output
 
 
+def test_enqueue_command(env: tuple[Path, Path, list[str]]) -> None:
+    _config, _data, flags = env
+    result = runner.invoke(app, [*flags, "enqueue", "Four Tet - Baby"])
+    assert result.exit_code == 0
+    assert "Queued" in result.output
+
+
+def test_enqueue_dedup_message(env: tuple[Path, Path, list[str]]) -> None:
+    _config, data_dir, flags = env
+    db = _db(data_dir)
+    db.upsert_track(content_hash="h", filepath="/a.flac", artist="Four Tet", title="Baby")
+    db.close()
+    result = runner.invoke(app, [*flags, "enqueue", "four tet - baby"])
+    assert "Already have it" in result.output
+
+
+def test_run_dry_run_chains_steps(env: tuple[Path, Path, list[str]]) -> None:
+    _config, _data, flags = env
+    result = runner.invoke(app, [*flags, "--dry-run", "run"])
+    assert result.exit_code == 0
+    assert "run" in result.output.lower()
+    assert "would" in result.output.lower()  # dry-run plans, doesn't act
+
+
 def test_version_command() -> None:
     result = runner.invoke(app, ["version"])
     assert result.exit_code == 0

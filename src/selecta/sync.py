@@ -44,6 +44,7 @@ __all__ = [
     "SourceResult",
     "SyncSummary",
     "detect_platform",
+    "download_source",
     "ensure_sldl",
     "parse_index",
     "render_invocation",
@@ -389,7 +390,40 @@ def _sync_one(
 ) -> SourceResult:
     result = SourceResult(source=entry.source)
     playlist_id = db.upsert_playlist(entry.source, entry.name)
+    added, failed, track_ids = download_source(
+        db,
+        entry=entry,
+        settings=settings,
+        secrets=secrets,
+        binary=binary,
+        output_dir=output_dir,
+        index_path=index_path,
+        runner=runner,
+        playlist_id=playlist_id,
+    )
+    result.added, result.failed, result.track_ids = added, failed, track_ids
+    db.mark_playlist_synced(playlist_id)
+    return result
 
+
+def download_source(
+    db: Database,
+    *,
+    entry: WatchlistEntry,
+    settings: Settings,
+    secrets: Secrets,
+    binary: Path,
+    output_dir: Path,
+    index_path: Path,
+    runner: Callable[..., int],
+    playlist_id: int | None = None,
+) -> tuple[int, int, list[int]]:
+    """Run sldl for one source and upsert the successfully downloaded tracks.
+
+    Shared by watchlist sync and the v0.2 queue drain. Returns
+    ``(added, failed, track_ids)``. When ``playlist_id`` is given, each new
+    track is also recorded as a member of that playlist.
+    """
     invocation = render_invocation(
         binary=binary,
         entry=entry,
@@ -399,27 +433,31 @@ def _sync_one(
         index_path=index_path,
     )
 
+    added = 0
+    failed = 0
+    track_ids: list[int] = []
+
     try:
         returncode = runner(invocation.argv, env=invocation.env, cwd=output_dir)
     except OSError as exc:
         raise SldlError(f"failed to launch sldl: {exc}") from exc
     if returncode != 0:
-        # A non-zero exit may still have partial results in the index; we parse
-        # what we can and count the rest as failures below.
-        result.failed += 1
+        # A non-zero exit may still have partial results in the index; parse what
+        # we can and count the rest as failures.
+        failed += 1
 
     if not index_path.exists():
-        return result
+        return added, failed, track_ids
 
     for item in parse_index(index_path.read_text(encoding="utf-8")):
         if not item.succeeded:
-            result.failed += 1
+            failed += 1
             continue
         path = Path(item.filepath)
         if not path.is_absolute():
             path = output_dir / path
         if not path.exists():
-            result.failed += 1
+            failed += 1
             continue
         track_id = db.upsert_track(
             content_hash=hash_file(path),
@@ -430,9 +468,9 @@ def _sync_one(
             format=path.suffix.lstrip(".").lower() or None,
             status=TrackStatus.DOWNLOADED,
         )
-        db.add_membership(playlist_id, track_id)
-        result.added += 1
-        result.track_ids.append(track_id)
+        if playlist_id is not None:
+            db.add_membership(playlist_id, track_id)
+        added += 1
+        track_ids.append(track_id)
 
-    db.mark_playlist_synced(playlist_id)
-    return result
+    return added, failed, track_ids
