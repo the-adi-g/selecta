@@ -89,10 +89,17 @@ def run_checks(
     )
 
     keyfinder_ok = which("keyfinder-cli") is not None
+    # keyfinder-cli is not in the Ubuntu/Debian repos; point at the upstream
+    # build (or the Essentia fallback) rather than a package that doesn't exist.
+    keyfinder_fix = (
+        "brew install keyfinder-cli"
+        if pkg.startswith("brew")
+        else "build github.com/evanpurkhiser/keyfinder-cli, or set analysis.key_backend: essentia"
+    )
     results.append(
         CheckResult(
             "keyfinder-cli", keyfinder_ok, required=False,
-            detail="key detection (falls back to Essentia)", fix=f"{pkg} keyfinder-cli",
+            detail="key detection (falls back to Essentia)", fix=keyfinder_fix,
         )
     )
 

@@ -299,11 +299,15 @@ def test_essentia_tempo_on_synthetic_clip(synthetic_clip: Path) -> None:
 
 @pytest.mark.native
 @pytest.mark.skipif(not _HAS_ESSENTIA, reason="essentia-tensorflow not installed")
-def test_essentia_high_level_on_synthetic_clip(synthetic_clip: Path, tmp_path: Path) -> None:
-    """End-to-end two-stage models on a synthetic clip — plausible types/ranges only."""
+def test_essentia_high_level_on_synthetic_clip(make_clip, tmp_path: Path) -> None:
+    """End-to-end two-stage models on a synthetic clip — plausible types/ranges only.
+
+    The clip must be long enough for the EffNet model to emit ≥1 embedding patch.
+    """
     from selecta.analyze.essentia_backend import EssentiaModels
 
-    high = EssentiaModels(tmp_path / "models").high_level(synthetic_clip)
+    clip = make_clip("long.wav", seconds=15.0)
+    high = EssentiaModels(tmp_path / "models").high_level(clip)
     assert high.genre is None or isinstance(high.genre, str)
     assert high.mood is None or isinstance(high.mood, str)
     assert high.danceability is None or 0.0 <= high.danceability <= 1.0

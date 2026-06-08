@@ -70,7 +70,7 @@ plugins = ["pydantic.mypy"]
 # mutagen ships only partial/untyped surface; treat it as Any rather than
 # relaxing strictness across our own code.
 [[tool.mypy.overrides]]
-module = ["mutagen", "mutagen.*", "spotipy", "spotipy.*"]
+module = ["mutagen", "mutagen.*", "spotipy", "spotipy.*", "essentia", "essentia.*"]
 follow_imports = "skip"
 ignore_missing_imports = true
 

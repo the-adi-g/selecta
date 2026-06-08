@@ -55,7 +55,7 @@ passthrough). **Linux-first**, macOS supported.
 |---|---|---|
 | `sldl` (slsk-batchdl / "sockseek") | Soulseek downloader | **Auto-downloaded** into the data dir's `bin/`, pinned release; bundled in Docker |
 | `ffmpeg` | decode + WAV→FLAC | Docker bundles it; native via apt/brew; `doctor` checks |
-| `keyfinder-cli` (+ libKeyFinder) | key detection | Docker bundles it; native via apt/brew; optional (falls back to Essentia) |
+| `keyfinder-cli` (+ libKeyFinder) | key detection | Docker bundles it; native: `brew install keyfinder-cli` (macOS) or build from [source](https://github.com/evanpurkhiser/keyfinder-cli) (not in apt); optional (falls back to Essentia) |
 | Essentia models | genre / mood / danceability | **Auto-fetched** on first analyze, checksum-verified, cached |
 | Spotify app (optional) | playlist reading | Create an app, put ID/secret in `.env` |
 | Soulseek account | downloads | Your creds in `.env` |
@@ -85,7 +85,10 @@ library all persist under `./data`.
 ```bash
 uv venv && source .venv/bin/activate
 uv pip install -e '.[analysis,spotify]'   # omit extras for a lighter dev install
-sudo apt install ffmpeg keyfinder-cli      # or: brew install ffmpeg keyfinder-cli
+sudo apt install ffmpeg                     # macOS: brew install ffmpeg
+# keyfinder-cli is optional (key detection): brew install keyfinder-cli on macOS,
+# or build from https://github.com/evanpurkhiser/keyfinder-cli — it's not in apt.
+# Without it, set analysis.key_backend: essentia.
 selecta init        # interactive setup → settings.yaml, watchlist.yaml, .env
 selecta doctor      # verify the environment (must be green)
 selecta add "https://open.spotify.com/playlist/..."

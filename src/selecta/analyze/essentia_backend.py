@@ -47,7 +47,7 @@ class EssentiaError(RuntimeError):
 
 def _import_essentia_standard() -> Any:
     try:
-        import essentia.standard as es  # type: ignore[import-not-found]
+        import essentia.standard as es
     except ImportError as exc:  # pragma: no cover - exercised only without the extra
         raise EssentiaError(
             "essentia-tensorflow is not installed. Install the analysis extra: "
@@ -177,11 +177,15 @@ class EssentiaModels:
         models = self._ensure_models()
         audio = es.MonoLoader(filename=str(path), sampleRate=_MODEL_SAMPLE_RATE)()
 
+        loudness = self._loudness(audio)
         embeddings = self._embeddings(es, models, audio)
+        if len(embeddings) == 0:
+            # Clip too short for even one EffNet patch — the heads have nothing to
+            # classify. Energy (from loudness) is still meaningful; the rest is None.
+            return HighLevel(energy=compute_energy(loudness_db=loudness))
         danceability = self._predict_danceability(es, models, embeddings)
         genre = self._predict_genre(es, models, embeddings)
         mood = self._predict_mood(es, models, embeddings)
-        loudness = self._loudness(audio)
         energy = compute_energy(loudness_db=loudness, danceability=danceability)
         return HighLevel(genre=genre, mood=mood, danceability=danceability, energy=energy)
 

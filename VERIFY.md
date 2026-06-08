@@ -44,6 +44,20 @@ binary `mood_*` heads.
 - [x] Confirm the model **license**: Essentia MTG models are **CC BY-NC-SA 4.0**
       (non-commercial) — recorded in `THIRD_PARTY.md`. Confirm this is acceptable
       for your use before any commercial deployment.
+- [x] **Live-verified**: `essentia-tensorflow` installs on Python 3.12 (dev build
+      `2.1-beta6-dev`), and the two-stage pipeline runs end-to-end on a synthetic
+      clip producing plausible genre/mood/danceability/energy — see the
+      `@pytest.mark.native` tests in `tests/test_analyze.py` (run with
+      `pytest -m native`). Empty-embedding (too-short clip) case handled gracefully.
+
+## keyfinder-cli (optional, key backend)
+
+- [ ] `keyfinder-cli` is **not** in the Ubuntu/Debian apt repos — `doctor` and the
+      README now point at the upstream source build
+      (github.com/evanpurkhiser/keyfinder-cli) / `brew install keyfinder-cli` on
+      macOS. Install it if you want the keyfinder key backend; otherwise the
+      pipeline falls back to Essentia's `KeyExtractor` (`analysis.key_backend:
+      essentia`). Not installed in this environment.
 
 ## Licenses (`THIRD_PARTY.md`) — ✅ verified 2026-06
 
