@@ -56,14 +56,31 @@ Configuration is layered: built-in defaults → `settings.yaml` / `watchlist.yam
 
 ## Quick start
 
-### Docker (clone and run)
+### One command (recommended)
 
-> The image is large — `essentia-tensorflow` pulls in TensorFlow.
+The guided setup script does everything: checks Docker, prompts for your
+credentials, writes the config, builds the image (with your approval), and does a
+first run. Nothing destructive happens without a prompt.
 
 ```bash
-git clone https://github.com/the-adi-g/selecta.git && cd selecta/docker
+git clone https://github.com/the-adi-g/selecta.git && cd selecta
+./setup.sh
+```
+
+Works the same on **macOS and Linux** — the only prerequisite is
+[Docker](https://docs.docker.com/get-docker/). Your organised library lands at
+`docker/data/library`; point rekordbox there.
+
+> **Apple Silicon note:** the image is pinned to `linux/amd64` and runs under
+> Docker Desktop's emulation, because Essentia has no Linux-ARM build. Analysis is
+> slower under emulation but everything works with no native toolchain.
+
+### Docker (manual)
+
+```bash
+cd selecta/docker
 cp .env.example .env            # fill in SLSK_USER / SLSK_PASS (+ Spotify, optional)
-mkdir -p config data            # put a watchlist.yaml in ./config, or run `selecta init`
+mkdir -p config data            # put a settings.yaml + watchlist.yaml in ./config
 docker compose run --rm selecta run
 ```
 
@@ -141,6 +158,7 @@ Full steps and the field mapping are in [`docs/rekordbox.md`](docs/rekordbox.md)
 | [docs/configuration.md](docs/configuration.md) | Every setting, the config layering, and secrets |
 | [docs/analysis.md](docs/analysis.md) | Backends, the energy formula, and the genre/mood vocabulary |
 | [docs/rekordbox.md](docs/rekordbox.md) | Tag-field mapping + the manual import workflow |
+| [docs/spotify.md](docs/spotify.md) | What Spotify is used for, dev-app setup, and playlist/reorg ideas |
 | [docs/ingestion.md](docs/ingestion.md) | v0.2 on-the-go ingestion (watched playlists, Telegram, LLM) |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Common problems and their fixes |
 

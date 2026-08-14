@@ -1,18 +1,30 @@
 # selecta — containerised run path (PRD §9, §13).
 #
-# Usage (from the docker/ directory):
-#   1. Put your filled-in .env next to this file (see ../.env.example).
-#   2. Edit config/watchlist.yaml (or run `selecta init` once in the container).
+# The easy way: run ../setup.sh from the repo root — it prompts for credentials,
+# writes ./config + ./.env, builds the image, and does a first run for you.
+#
+# Manual usage (from the docker/ directory):
+#   1. cp .env.example .env   and fill in SLSK_USER / SLSK_PASS (+ Spotify, optional).
+#   2. Put a settings.yaml + watchlist.yaml in ./config (or run `selecta init` once).
 #   3. docker compose run --rm selecta run
 #
 # The SQLite db, downloaded sldl binary, model cache, and the library all live
-# under the mounted ./data volume so they survive container rebuilds.
+# under the mounted ./data volume so they survive container rebuilds. Your
+# organised library ends up at ./data/library on the host (point rekordbox there).
+#
+# NOTE: the image is pinned to linux/amd64. Essentia (essentia-tensorflow) has no
+# Linux-ARM wheel, so on Apple Silicon Macs this runs under Docker Desktop's
+# amd64 emulation — slower analysis, but it works everywhere without a native
+# toolchain.
 services:
   selecta:
     build:
       context: ..
       dockerfile: docker/Dockerfile
+      platforms:
+        - linux/amd64
     image: selecta:latest
+    platform: linux/amd64
     env_file:
       - .env
     volumes:
@@ -22,9 +34,10 @@ services:
     restart: "no"
 
   # v0.2 on-the-go ingestion — the always-on Telegram listener (PRD §15.4).
-  # Uncomment once `selecta listen` is implemented (Phase 13).
+  # Uncomment to run it: docker compose up -d selecta-listen
   # selecta-listen:
   #   image: selecta:latest
+  #   platform: linux/amd64
   #   env_file:
   #     - .env
   #   volumes:

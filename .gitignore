@@ -6,6 +6,11 @@
 # Runtime state: downloaded sldl binary, the library/data, SQLite db, model cache
 data/
 bin/
+
+# User-generated config written by setup.sh / the wizard (not the examples)
+docker/config/
+config/settings.yaml
+config/watchlist.yaml
 *.db
 *.sqlite
 *.sqlite3
