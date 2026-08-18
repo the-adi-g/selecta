@@ -70,6 +70,43 @@ def test_enqueue_dedup_adds_membership() -> None:
     assert [t.id for t in db.tracks_in_playlist(pid)] == [tid]
 
 
+def test_enqueue_dedups_by_isrc_despite_different_titles() -> None:
+    db = Database.open(":memory:")
+    tid = db.upsert_track(
+        content_hash="h", filepath="/a.flac", artist="Bicep", title="Glue", isrc="GBABC1234567"
+    )
+    pid = db.upsert_playlist("https://open.spotify.com/playlist/p", "P")
+    result = enqueue(
+        db, "Bicep - Glue (Original Mix)",
+        playlist_id=pid, resolved_artist="Bicep", resolved_title="Glue (Original Mix)",
+        isrc="GBABC1234567",
+    )
+    assert result.outcome == "duplicate" and result.track_id == tid
+    assert [t.id for t in db.tracks_in_playlist(pid)] == [tid]
+
+
+def test_enqueue_backfills_isrc_on_title_match() -> None:
+    db = Database.open(":memory:")
+    tid = db.upsert_track(content_hash="h", filepath="/a.flac", artist="Bicep", title="Glue")
+    enqueue(db, "Bicep - Glue", isrc="GBABC1234567")
+    track = db.get_track(tid)
+    assert track is not None and track.isrc == "GBABC1234567"
+
+
+def test_enqueue_stores_isrc_on_queue_row() -> None:
+    db = Database.open(":memory:")
+    result = enqueue(db, "Bicep - Glue", isrc="GBABC1234567")
+    item = db.get_queue_item(result.queue_id or 0)
+    assert item is not None and item.isrc == "GBABC1234567"
+
+
+def test_isrc_columns_migrated() -> None:
+    db = Database.open(":memory:")
+    for table in ("tracks", "queue"):
+        cols = {r["name"] for r in db.conn.execute(f"PRAGMA table_info({table})")}
+        assert "isrc" in cols, table
+
+
 def test_enqueue_dedups_against_active_queue() -> None:
     db = Database.open(":memory:")
     enqueue(db, "Bicep - Glue")

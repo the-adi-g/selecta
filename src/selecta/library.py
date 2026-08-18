@@ -364,7 +364,7 @@ def reconcile(db: Database) -> ReconcileResult:
 
 
 def dedup(db: Database) -> DedupResult:
-    """Collapse tracks sharing a normalized artist+title key.
+    """Collapse duplicate recordings: same ISRC, or same normalized artist+title.
 
     Keeps the highest-quality copy (lossless > bitrate > size) and removes the
     rest — both the DB row (cascading its analysis) and, when the file lives in
@@ -374,9 +374,12 @@ def dedup(db: Database) -> DedupResult:
     """
     result = DedupResult()
     groups: dict[str, list[Track]] = {}
+    isrc_group: dict[str, str] = {}  # ISRC -> group key: same recording, any spelling
     for status in ("downloaded", "analyzed", "tagged"):
         for track in db.tracks_by_status(status):
             key = normalize_track_key(track.artist, track.title)
+            if track.isrc:
+                key = isrc_group.setdefault(track.isrc, key)
             groups.setdefault(key, []).append(track)
 
     for tracks in groups.values():

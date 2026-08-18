@@ -27,6 +27,7 @@ class SpotifyTrack:
     artist: str
     title: str
     uri: str | None = None
+    isrc: str | None = None
 
 
 # A reader turns a playlist URL + credentials into its current tracks.
@@ -45,11 +46,52 @@ def is_spotify_ref(source: str) -> bool:
     return "open.spotify.com/" in s or s.startswith("spotify:")
 
 
-def read_playlist_tracks(url: str, secrets: Secrets) -> list[SpotifyTrack]:  # pragma: no cover
-    """Read a playlist's tracks via spotipy (client-credentials flow).
+def _user_access_token(secrets: Secrets) -> str | None:  # pragma: no cover - live network
+    """Mint a user access token from SPOTIFY_REFRESH_TOKEN, or None if unset.
 
-    Requires ``SPOTIFY_CLIENT_ID`` / ``SPOTIFY_CLIENT_SECRET`` in ``.env`` and
-    the ``selecta[spotify]`` extra installed.
+    Spotify requires *user* authorization for playlist reads on dev-mode apps,
+    so the refresh token (from sockseek's one-time browser login) is the only
+    reliable way to poll. Failures raise SpotifyError so polling degrades.
+    """
+    if not secrets.spotify_refresh_token:
+        return None
+    import base64
+    import json
+    from urllib.parse import urlencode
+    from urllib.request import Request, urlopen
+
+    basic = base64.b64encode(
+        f"{secrets.spotify_client_id}:{secrets.spotify_client_secret}".encode()
+    ).decode()
+    body = urlencode(
+        {"grant_type": "refresh_token", "refresh_token": secrets.spotify_refresh_token}
+    ).encode()
+    request = Request(  # noqa: S310 - fixed https endpoint
+        "https://accounts.spotify.com/api/token",
+        data=body,
+        headers={
+            "Authorization": f"Basic {basic}",
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+    )
+    try:
+        with urlopen(request, timeout=30) as response:
+            payload = json.loads(response.read())
+    except Exception as exc:
+        raise SpotifyError(f"Spotify token refresh failed: {exc}") from exc
+    token = payload.get("access_token")
+    if not isinstance(token, str) or not token:
+        raise SpotifyError("Spotify token refresh returned no access_token.")
+    return token
+
+
+def read_playlist_tracks(url: str, secrets: Secrets) -> list[SpotifyTrack]:  # pragma: no cover
+    """Read a playlist's tracks via spotipy.
+
+    Uses the user token from ``SPOTIFY_REFRESH_TOKEN`` when present (required
+    for playlist reads on dev-mode apps since 2025), falling back to the
+    client-credentials flow. spotipy's built-in retries honour Retry-After on
+    429s, so rate limiting backs off properly.
     """
     if not (secrets.spotify_client_id and secrets.spotify_client_secret):
         raise SpotifyError(
@@ -61,12 +103,18 @@ def read_playlist_tracks(url: str, secrets: Secrets) -> list[SpotifyTrack]:  # p
     except ImportError as exc:
         raise SpotifyError("spotipy not installed. Install the extra: selecta[spotify]") from exc
 
-    client = spotipy.Spotify(
-        auth_manager=SpotifyClientCredentials(
-            client_id=secrets.spotify_client_id,
-            client_secret=secrets.spotify_client_secret,
+    token = _user_access_token(secrets)
+    if token is not None:
+        client = spotipy.Spotify(auth=token, retries=5, backoff_factor=0.8)
+    else:
+        client = spotipy.Spotify(
+            auth_manager=SpotifyClientCredentials(
+                client_id=secrets.spotify_client_id,
+                client_secret=secrets.spotify_client_secret,
+            ),
+            retries=5,
+            backoff_factor=0.8,
         )
-    )
     tracks: list[SpotifyTrack] = []
     try:
         results = client.playlist_items(url, additional_types=("track",))
@@ -77,9 +125,13 @@ def read_playlist_tracks(url: str, secrets: Secrets) -> list[SpotifyTrack]:  # p
                 name = track.get("name")
                 if not name or not artists:
                     continue
+                external_ids = track.get("external_ids") or {}
                 tracks.append(
                     SpotifyTrack(
-                        artist=artists[0].get("name", ""), title=name, uri=track.get("uri")
+                        artist=artists[0].get("name", ""),
+                        title=name,
+                        uri=track.get("uri"),
+                        isrc=external_ids.get("isrc"),
                     )
                 )
             results = client.next(results) if results.get("next") else None

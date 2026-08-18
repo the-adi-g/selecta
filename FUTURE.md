@@ -29,3 +29,9 @@ of the removed v0.2 features).
   Spotify (harmonic/energy-sorted sets, genre/mood auto-crates, BPM-range
   playlists). Spotify has no audio features anymore, so selecta's local
   analysis is the differentiator here.
+- **Spotify metadata enrichment** — the API still exposes per-track
+  `duration_ms` (validate Soulseek candidates by length for `enqueue` queries),
+  album `release_date` + `label` (year/label tags — label crates), and artist
+  `genres` (blend with the Essentia genre when the model is unsure).
+- **Liked Songs / top tracks / recently played ingestion** — user-library
+  scopes; sockseek already supports `spotify-likes` as an input type.

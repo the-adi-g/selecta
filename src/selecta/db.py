@@ -76,6 +76,7 @@ class Track:
     format: str | None
     status: str
     added_at: str
+    isrc: str | None = None
 
 
 @dataclass(frozen=True)
@@ -113,6 +114,7 @@ class QueueItem:
     requested_at: str
     note: str | None
     playlist_id: int | None = None
+    isrc: str | None = None
 
 
 # --- Migrations (append-only; index == position in this list) -----------
@@ -208,6 +210,19 @@ def _m0003_queue_playlist(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE queue ADD COLUMN playlist_id INTEGER REFERENCES playlists(id)")
 
 
+@_migration
+def _m0004_isrc(conn: sqlite3.Connection) -> None:
+    # ISRC (from Spotify metadata) is the strongest identity for a recording;
+    # dedup uses it first and falls back to normalized artist+title.
+    conn.executescript(
+        """
+        ALTER TABLE tracks ADD COLUMN isrc TEXT;
+        ALTER TABLE queue  ADD COLUMN isrc TEXT;
+        CREATE INDEX idx_tracks_isrc ON tracks(isrc);
+        """
+    )
+
+
 # --- Connection + migration ---------------------------------------------
 
 
@@ -295,6 +310,7 @@ class Database:
         album: str | None = None,
         format: str | None = None,
         status: TrackStatus | str = TrackStatus.DOWNLOADED,
+        isrc: str | None = None,
     ) -> int:
         """Insert a track or update its metadata, keyed by ``content_hash``.
 
@@ -306,17 +322,18 @@ class Database:
         cur = self.conn.execute(
             """
             INSERT INTO tracks (content_hash, filepath, title, artist, album, format, status,
-                                added_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                                added_at, isrc)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(content_hash) DO UPDATE SET
                 filepath = excluded.filepath,
                 title    = COALESCE(excluded.title, tracks.title),
                 artist   = COALESCE(excluded.artist, tracks.artist),
                 album    = COALESCE(excluded.album, tracks.album),
-                format   = COALESCE(excluded.format, tracks.format)
+                format   = COALESCE(excluded.format, tracks.format),
+                isrc     = COALESCE(excluded.isrc, tracks.isrc)
             RETURNING id
             """,
-            (content_hash, filepath, title, artist, album, format, status_val, _utcnow()),
+            (content_hash, filepath, title, artist, album, format, status_val, _utcnow(), isrc),
         )
         track_id = int(cur.fetchone()[0])
         self.conn.commit()
@@ -333,17 +350,19 @@ class Database:
         title: str | None = None,
         artist: str | None = None,
         album: str | None = None,
+        isrc: str | None = None,
     ) -> None:
-        """Fill in missing title/artist/album — never overwrites existing values."""
+        """Fill in missing title/artist/album/isrc — never overwrites existing values."""
         self.conn.execute(
             """
             UPDATE tracks SET
                 title  = COALESCE(title, ?),
                 artist = COALESCE(artist, ?),
-                album  = COALESCE(album, ?)
+                album  = COALESCE(album, ?),
+                isrc   = COALESCE(isrc, ?)
             WHERE id = ?
             """,
-            (title, artist, album, track_id),
+            (title, artist, album, isrc, track_id),
         )
         self.conn.commit()
 
@@ -526,6 +545,7 @@ class Database:
         status: QueueStatus | str = QueueStatus.PENDING,
         note: str | None = None,
         playlist_id: int | None = None,
+        isrc: str | None = None,
     ) -> int:
         """Insert a queue row and return its id (low-level; dedup lives above)."""
         channel = (
@@ -537,12 +557,12 @@ class Database:
         cur = self.conn.execute(
             """
             INSERT INTO queue (source_channel, raw_input, resolved_artist, resolved_title,
-                               spotify_uri, status, requested_at, note, playlist_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               spotify_uri, status, requested_at, note, playlist_id, isrc)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING id
             """,
             (channel, raw_input, resolved_artist, resolved_title, spotify_uri,
-             status_val, _utcnow(), note, playlist_id),
+             status_val, _utcnow(), note, playlist_id, isrc),
         )
         queue_id = int(cur.fetchone()[0])
         self.conn.commit()

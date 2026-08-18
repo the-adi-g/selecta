@@ -223,6 +223,20 @@ def _add_file_track(db: Database, root: Path, name: str, content: bytes, *, arti
     )
 
 
+def test_dedup_groups_by_isrc_across_spellings(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    lib = tmp_path / "lib"
+    a = _add_file_track(db, lib, "a.flac", b"FLACBYTES!", artist="Bicep", title="Glue", fmt="flac")
+    b = _add_file_track(db, lib, "b.mp3", b"tiny", artist="BICEP", title="Glue (Original Mix)",
+                        fmt="mp3")
+    db.fill_track_meta(a, isrc="GBABC1234567")
+    db.fill_track_meta(b, isrc="GBABC1234567")
+    result = dedup(db)
+    # Different normalized titles, same ISRC -> one group, flac kept.
+    assert result.kept == [a]
+    assert result.removed == [b]
+
+
 def test_reconcile_forgets_missing_files(tmp_path: Path) -> None:
     from selecta.library import reconcile
 

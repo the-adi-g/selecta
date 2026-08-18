@@ -56,12 +56,14 @@ def enqueue(
     resolved_artist: str | None = None,
     resolved_title: str | None = None,
     spotify_uri: str | None = None,
+    isrc: str | None = None,
 ) -> EnqueueResult:
     """Add a request to the queue unless it's already a track or in flight.
 
-    Pre-search dedup: if the normalized artist+title already exists as a
-    track or an active queue row, no search is queued — and if it matched an
-    existing track and ``playlist_id`` is given, membership is recorded.
+    Pre-search dedup: identity is the ISRC when available (the strongest key
+    for a recording), falling back to the normalized artist+title. A match
+    skips the search — and if it matched an existing track and ``playlist_id``
+    is given, membership is recorded (plus the ISRC backfilled).
     """
     if spotify_uri is None and is_spotify_ref(raw_input):
         spotify_uri = raw_input
@@ -74,14 +76,22 @@ def enqueue(
         else None
     )
 
-    if key is not None:
+    if isrc is not None or key is not None:
         for track in db.all_tracks():
-            if normalize_track_key(track.artist, track.title) == key:
+            matched = (isrc is not None and track.isrc == isrc) or (
+                key is not None and normalize_track_key(track.artist, track.title) == key
+            )
+            if matched:
                 if playlist_id is not None:
                     db.add_membership(playlist_id, track.id)
+                if isrc is not None and track.isrc is None:
+                    db.fill_track_meta(track.id, isrc=isrc)
                 return EnqueueResult("duplicate", track_id=track.id)
         for item in db.active_queue_items():
-            if normalize_track_key(item.resolved_artist, item.resolved_title) == key:
+            if (isrc is not None and item.isrc == isrc) or (
+                key is not None
+                and normalize_track_key(item.resolved_artist, item.resolved_title) == key
+            ):
                 return EnqueueResult("duplicate", queue_id=item.id)
 
     queue_id = db.enqueue_raw(
@@ -91,6 +101,7 @@ def enqueue(
         resolved_title=resolved_title,
         spotify_uri=spotify_uri,
         playlist_id=playlist_id,
+        isrc=isrc,
     )
     return EnqueueResult("queued", queue_id=queue_id)
 
@@ -131,6 +142,7 @@ def poll_playlists(
                 resolved_artist=st.artist,
                 resolved_title=st.title,
                 spotify_uri=st.uri,
+                isrc=st.isrc,
             )
             if result.outcome == "queued":
                 summary.queued += 1
@@ -189,6 +201,9 @@ def drain_queue(
             db.set_queue_status(item.id, QueueStatus.DONE)
             summary.done += 1
             summary.track_ids.extend(outcome.track_ids)
+            if item.isrc is not None:
+                for track_id in outcome.track_ids:
+                    db.fill_track_meta(track_id, isrc=item.isrc)
         else:
             note = f"sldl exit {outcome.process_rc}" if outcome.process_rc else "not found"
             db.set_queue_status(item.id, QueueStatus.FAILED, note=note)
