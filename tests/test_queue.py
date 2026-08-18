@@ -9,7 +9,7 @@ from pathlib import Path
 
 from selecta.config import Secrets, Settings, WatchlistEntry
 from selecta.db import Database, QueueStatus, SourceChannel, TrackStatus
-from selecta.ingest import (
+from selecta.queue import (
     drain_queue,
     enqueue,
     parse_artist_title,

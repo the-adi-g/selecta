@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""On-the-go ingestion: queue, multi-playlist polling, drain (v0.2, PRD §15).
+"""The request queue: enqueue, multi-playlist polling, drain.
 
 Watched Spotify playlists and one-off ``enqueue`` requests feed one shared
 :data:`queue`, with **pre-search deduplication** as the third dedup
@@ -26,7 +26,7 @@ from selecta.spotify import (
     is_spotify_url,
     read_playlist_tracks,
 )
-from selecta.sync import _default_runner, download_source
+from selecta.sync import default_runner, download_source
 
 __all__ = [
     "DrainSummary",
@@ -163,7 +163,7 @@ def drain_queue(
     binary: Path,
     output_dir: Path,
     work_dir: Path,
-    runner: Callable[..., int] = _default_runner,
+    runner: Callable[..., int] = default_runner,
 ) -> DrainSummary:
     """Process pending queue items: search via sldl, ingest, update status.
 

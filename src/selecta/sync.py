@@ -45,6 +45,7 @@ __all__ = [
     "SldlError",
     "SourceResult",
     "SyncSummary",
+    "default_runner",
     "detect_platform",
     "download_source",
     "ensure_sldl",
@@ -393,7 +394,7 @@ class SyncSummary:
     per_source: list[SourceResult] = field(default_factory=list)
 
 
-def _default_runner(argv: list[str], *, cwd: Path | None = None) -> int:
+def default_runner(argv: list[str], *, cwd: Path | None = None) -> int:
     """Default sldl runner. Inherits the ambient environment unchanged."""
     completed = subprocess.run(  # noqa: S603 - argv is built from config, not a shell
         argv,
@@ -412,7 +413,7 @@ def run_sync(
     binary: Path,
     output_dir: Path,
     work_dir: Path | None = None,
-    runner: Callable[..., int] = _default_runner,
+    runner: Callable[..., int] = default_runner,
 ) -> SyncSummary:
     """Run sldl for each watchlist source and ingest the results into the DB.
 

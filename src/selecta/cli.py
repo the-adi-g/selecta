@@ -238,7 +238,7 @@ def enqueue(
     source: Annotated[str, typer.Argument(help="Spotify URL or 'artist - title' query.")],
 ) -> None:
     """Queue one track; it downloads on the next run."""
-    from selecta.ingest import enqueue as enqueue_request
+    from selecta.queue import enqueue as enqueue_request
 
     app_ctx = _ctx(ctx)
     with _open_db(app_ctx) as db:
@@ -374,8 +374,8 @@ def run_all(ctx: typer.Context) -> None:
 
 def _poll_and_drain(app_ctx: AppContext) -> None:
     """v0.2 on-the-go ingestion: poll watched playlists, then drain the queue."""
-    from selecta.ingest import drain_queue, poll_playlists
     from selecta.library import ingest_tracks
+    from selecta.queue import drain_queue, poll_playlists
     from selecta.spotify import SpotifyError
     from selecta.sync import SLDL_RELEASE, ensure_sldl
 
