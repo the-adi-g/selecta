@@ -53,6 +53,7 @@ _FLAG_INDEX = "--index-path"
 _FLAG_FORMAT = "--pref-format"
 _FLAG_MIN_BITRATE = "--min-bitrate"
 _FLAG_CONFIG = "--config"
+_FLAG_SONG = "--song"
 
 # sockseek does NOT read credentials from the environment; it reads them from a
 # config file (``username =`` / ``password =``) or from ``--user``/``--pass``
@@ -285,6 +286,8 @@ def render_invocation(
     file (written by the caller to ``config_path`` with 0600 perms) and passed
     via ``--config``. ``config_path`` defaults to ``<index_path>.conf``.
     """
+    from selecta.spotify import is_spotify_ref
+
     sync = settings.sync
     fmt = str(entry.overrides.get("preferred_format", sync.preferred_format))
     min_bitrate = int(entry.overrides.get("min_bitrate_kbps", sync.min_bitrate_kbps))
@@ -301,6 +304,11 @@ def render_invocation(
         _FLAG_MIN_BITRATE,
         str(min_bitrate),
     ]
+
+    if not is_spotify_ref(entry.source):
+        # v3 treats bare strings as ALBUM requests by default; a queue query
+        # like "Bicep - Glue" means one track.
+        argv.append(_FLAG_SONG)
 
     config_text = _render_config(secrets)
     resolved_config: Path | None = None
@@ -350,18 +358,27 @@ class IndexEntry:
     album: str | None
     state: str
     succeeded: bool
+    is_album: bool = False  # tracktype 1/3: filepath is a folder, not a file
 
 
-# State strings (lower-cased) that count as a successful download.
-_SUCCESS_STATES = {"downloaded", "completed", "succeeded", "success", "done", "1", "true"}
+# State values that count as a successful download. sockseek v3 writes numeric
+# JobStateOld values: 0 Pending, 1 Done, 2 Failed, 3 AlreadyExists,
+# 4 NotFoundLastTime (verified against Sockseek.Core/Common/Enums.cs @ v3.0.5).
+# String forms are kept for tolerance of older/foreign index files.
+_SUCCESS_STATES = {"1", "3", "downloaded", "completed", "succeeded", "success", "done", "true"}
 
-# Tolerant header aliases — sldl's exact column names must be VERIFIED.
+# tracktype values whose filepath is an album folder (1 Album, 3 AlbumAggregate).
+_ALBUM_TRACKTYPES = {"1", "3"}
+
+# Tolerant header aliases (verified against sockseek v3.0.5 M3uEditor.cs:
+# filepath,artist,album,title,length,tracktype,state,failurereason).
 _COL_ALIASES = {
     "filepath": {"filepath", "path", "filename", "file"},
     "artist": {"artist", "albumartist"},
     "title": {"title", "track"},
     "album": {"album"},
     "state": {"state", "status", "success", "result"},
+    "tracktype": {"tracktype"},
 }
 
 
@@ -386,6 +403,7 @@ def parse_index(csv_text: str) -> list[IndexEntry]:
         if not filepath:
             continue
         state = (_pick(row, "state") or "").strip()
+        tracktype = (_pick(row, "tracktype") or "").strip()
         entries.append(
             IndexEntry(
                 filepath=filepath,
@@ -394,9 +412,27 @@ def parse_index(csv_text: str) -> list[IndexEntry]:
                 album=_pick(row, "album"),
                 state=state,
                 succeeded=state.lower() in _SUCCESS_STATES,
+                is_album=tracktype in _ALBUM_TRACKTYPES,
             )
         )
     return entries
+
+
+AUDIO_SUFFIXES = {".flac", ".mp3", ".m4a", ".mp4", ".ogg", ".oga", ".opus", ".wav", ".aiff"}
+
+
+def _resolve_index_path(raw: str, *, index_path: Path, output_dir: Path) -> Path | None:
+    """Resolve an index row's filepath to something that exists on disk.
+
+    sockseek writes paths relative to the index file's directory ("./…"); older
+    layouts were relative to the download dir — try both.
+    """
+    p = Path(raw)
+    candidates = [p] if p.is_absolute() else [index_path.parent / p, output_dir / p]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return None
 
 
 # --- Sync orchestration -------------------------------------------------
@@ -567,24 +603,32 @@ def download_source(
         if not item.succeeded:
             failed += 1
             continue
-        path = Path(item.filepath)
-        if not path.is_absolute():
-            path = output_dir / path
-        if not path.exists():
+        path = _resolve_index_path(item.filepath, index_path=index_path, output_dir=output_dir)
+        if path is None:
             failed += 1
             continue
-        track_id = db.upsert_track(
-            content_hash=hash_file(path),
-            filepath=str(path),
-            title=item.title,
-            artist=item.artist,
-            album=item.album,
-            format=path.suffix.lstrip(".").lower() or None,
-            status=TrackStatus.DOWNLOADED,
+        # Album rows point at a folder — ingest every audio file inside it.
+        files = (
+            sorted(f for f in path.rglob("*") if f.suffix.lower() in AUDIO_SUFFIXES)
+            if path.is_dir()
+            else [path]
         )
-        if playlist_id is not None:
-            db.add_membership(playlist_id, track_id)
-        added += 1
-        track_ids.append(track_id)
+        if not files:
+            failed += 1
+            continue
+        for file in files:
+            track_id = db.upsert_track(
+                content_hash=hash_file(file),
+                filepath=str(file),
+                title=item.title or None,
+                artist=item.artist,
+                album=item.album,
+                format=file.suffix.lstrip(".").lower() or None,
+                status=TrackStatus.DOWNLOADED,
+            )
+            if playlist_id is not None:
+                db.add_membership(playlist_id, track_id)
+            added += 1
+            track_ids.append(track_id)
 
     return DownloadResult(added, failed, returncode, track_ids)

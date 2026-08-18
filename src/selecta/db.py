@@ -326,6 +326,27 @@ class Database:
         row = self.conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
         return _to_track(row)
 
+    def fill_track_meta(
+        self,
+        track_id: int,
+        *,
+        title: str | None = None,
+        artist: str | None = None,
+        album: str | None = None,
+    ) -> None:
+        """Fill in missing title/artist/album — never overwrites existing values."""
+        self.conn.execute(
+            """
+            UPDATE tracks SET
+                title  = COALESCE(title, ?),
+                artist = COALESCE(artist, ?),
+                album  = COALESCE(album, ?)
+            WHERE id = ?
+            """,
+            (title, artist, album, track_id),
+        )
+        self.conn.commit()
+
     def update_track_file(
         self, track_id: int, *, filepath: str, content_hash: str, format: str | None
     ) -> bool:

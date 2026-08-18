@@ -289,6 +289,13 @@ def ingest_tracks(
             format=ingested.path.suffix.lstrip(".").lower() or None,
         )
         if kept:
+            if not (track.title and track.artist):
+                # Album rows in the index carry no per-file title; fill the DB
+                # row from the file's own tags so dedup and tagging can key on it.
+                meta = reader(ingested.path)
+                db.fill_track_meta(
+                    track.id, title=meta.title, artist=meta.artist, album=meta.album
+                )
             summary.ingested += 1
         else:
             summary.deduped += 1

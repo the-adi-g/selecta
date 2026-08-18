@@ -359,6 +359,82 @@ def _make_runner(downloads: dict[str, bytes], index_csv: str, returncode: int = 
     return runner
 
 
+def test_parse_index_v3_numeric_states_and_album_rows() -> None:
+    # Real v3.0.5 format: filepath,artist,album,title,length,tracktype,state,failurereason
+    csv_text = (
+        "filepath,artist,album,title,length,tracktype,state,failurereason\n"
+        "./library/Glue,Bicep,Glue,,-1,1,1,0\n"
+        "./library/A - B.flac,A,,B,201,0,1,0\n"
+        "./x.flac,X,,Y,100,0,2,1\n"
+        "./y.flac,X,,Z,100,0,3,0\n"
+    )
+    entries = parse_index(csv_text)
+    assert [e.succeeded for e in entries] == [True, True, False, True]  # 3 = AlreadyExists
+    assert [e.is_album for e in entries] == [True, False, False, False]
+
+
+def test_download_source_expands_album_folder(tmp_path: Path) -> None:
+    # An album row's filepath is a folder relative to the INDEX file's dir.
+    db = Database.open(":memory:")
+    settings = _settings(tmp_path)
+    out = tmp_path / "out"
+
+    def runner(argv: list[str], *, cwd=None) -> int:
+        output_dir = Path(argv[argv.index("--output-dir") + 1])
+        index_path = Path(argv[argv.index("--index-path") + 1])
+        album_dir = output_dir / "Glue"
+        album_dir.mkdir(parents=True, exist_ok=True)
+        (album_dir / "01 Glue.flac").write_bytes(b"ONE")
+        (album_dir / "cover.jpg").write_bytes(b"IMG")  # non-audio must be skipped
+        rel = "./" + str(album_dir.relative_to(index_path.parent))
+        index_path.write_text(
+            "filepath,artist,album,title,length,tracktype,state,failurereason\n"
+            f"{rel},Bicep,Glue,,-1,1,1,0\n",
+            encoding="utf-8",
+        )
+        return 0
+
+    from selecta.sync import download_source
+
+    result = download_source(
+        db,
+        entry=WatchlistEntry(source="Bicep - Glue"),
+        settings=settings,
+        secrets=Secrets(),
+        binary=tmp_path / "sockseek",
+        output_dir=out,
+        index_path=tmp_path / "_q.csv",  # index parent = tmp_path; out/ is beneath it
+        runner=runner,
+    )
+    assert result.added == 1 and result.failed_tracks == 0
+    tracks = db.tracks_by_status(TrackStatus.DOWNLOADED)
+    assert len(tracks) == 1
+    assert tracks[0].filepath.endswith("01 Glue.flac")
+    assert tracks[0].artist == "Bicep"
+
+
+def test_render_invocation_song_mode_for_plain_queries(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    plain = render_invocation(
+        binary=Path("/bin/sockseek"),
+        entry=WatchlistEntry(source="Bicep - Glue"),
+        settings=settings,
+        secrets=Secrets(),
+        output_dir=tmp_path,
+        index_path=tmp_path / "i.csv",
+    )
+    assert "--song" in plain.argv  # v3 defaults bare strings to album mode
+    playlist = render_invocation(
+        binary=Path("/bin/sockseek"),
+        entry=WatchlistEntry(source="https://open.spotify.com/playlist/x"),
+        settings=settings,
+        secrets=Secrets(),
+        output_dir=tmp_path,
+        index_path=tmp_path / "i.csv",
+    )
+    assert "--song" not in playlist.argv
+
+
 def test_run_sync_ingests_downloads(tmp_path: Path) -> None:
     db = Database.open(":memory:")
     settings = _settings(tmp_path)
