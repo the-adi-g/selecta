@@ -135,6 +135,7 @@ class QueueItem:
     status: str
     requested_at: str
     note: str | None
+    playlist_id: int | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -223,6 +224,13 @@ def _m0002_queue(conn: sqlite3.Connection) -> None:
         CREATE INDEX idx_queue_status ON queue(status);
         """
     )
+
+
+@_migration
+def _m0003_queue_playlist(conn: sqlite3.Connection) -> None:
+    # Queue rows remember the playlist that requested them, so drained tracks
+    # get playlist membership (used by tagging's Grouping field).
+    conn.execute("ALTER TABLE queue ADD COLUMN playlist_id INTEGER REFERENCES playlists(id)")
 
 
 # --------------------------------------------------------------------------- #
@@ -525,6 +533,7 @@ class Database:
         spotify_uri: str | None = None,
         status: QueueStatus | str = QueueStatus.PENDING,
         note: str | None = None,
+        playlist_id: int | None = None,
     ) -> int:
         """Insert a queue row and return its id (low-level; dedup lives above)."""
         channel = (
@@ -536,12 +545,12 @@ class Database:
         cur = self.conn.execute(
             """
             INSERT INTO queue (source_channel, raw_input, resolved_artist, resolved_title,
-                               spotify_uri, status, requested_at, note)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                               spotify_uri, status, requested_at, note, playlist_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING id
             """,
             (channel, raw_input, resolved_artist, resolved_title, spotify_uri,
-             status_val, _utcnow(), note),
+             status_val, _utcnow(), note, playlist_id),
         )
         queue_id = int(cur.fetchone()[0])
         self.conn.commit()

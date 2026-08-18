@@ -207,6 +207,30 @@ def test_drain_is_idempotent(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- #
 
 
+def test_drain_records_playlist_membership(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    settings = _settings(tmp_path)
+    pid = db.upsert_playlist("https://open.spotify.com/playlist/p1", "Inbox")
+    enqueue(
+        db, "Four Tet - Baby",
+        channel=SourceChannel.SPOTIFY_POLL, playlist_id=pid,
+        resolved_artist="Four Tet", resolved_title="Baby",
+    )
+    drain_queue(
+        db, settings, Secrets(),
+        binary=tmp_path / "sldl", output_dir=tmp_path / "out", work_dir=tmp_path / "work",
+        runner=_runner("baby.flac"),
+    )
+    members = db.tracks_in_playlist(pid)
+    assert [t.title for t in members] == ["Baby"]
+
+
+def test_queue_playlist_id_column_migrated() -> None:
+    db = Database.open(":memory:")
+    cols = {r["name"] for r in db.conn.execute("PRAGMA table_info(queue)")}
+    assert "playlist_id" in cols
+
+
 def test_queue_table_added_by_migration() -> None:
     db = Database.open(":memory:")
     tables = {

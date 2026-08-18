@@ -99,6 +99,7 @@ def enqueue(
         resolved_artist=resolved_artist,
         resolved_title=resolved_title,
         spotify_uri=spotify_uri,
+        playlist_id=playlist_id,
     )
     return EnqueueResult("queued", queue_id=queue_id)
 
@@ -187,6 +188,7 @@ def drain_queue(
                 output_dir=output_dir,
                 index_path=work_dir / f"_queue_{item.id}.csv",
                 runner=runner,
+                playlist_id=item.playlist_id,
             )
         except Exception as exc:  # noqa: BLE001 - one bad item must not abort the drain
             db.set_queue_status(item.id, QueueStatus.FAILED, note=str(exc))
