@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from selecta import APP_NAME
@@ -62,6 +62,14 @@ class LibrarySettings(_Strict):
     """Where the canonical library lives and how files are laid out."""
 
     path: Path = Field(..., description="Root of the canonical library (required).")
+
+    @field_validator("path", mode="before")
+    @classmethod
+    def _strip_path_whitespace(cls, value: object) -> object:
+        # A trailing space in the YAML ("/Music/My_Music ") silently creates a
+        # second, near-invisible directory — strip it before Path() keeps it.
+        return value.strip() if isinstance(value, str) else value
+
     name_format: str = Field(
         "{artist} - {title}",
         description="Filename/layout template; supports {artist} {title} {album}.",

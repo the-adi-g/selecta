@@ -91,6 +91,13 @@ def test_malformed_yaml_is_clear_error(tmp_path: Path) -> None:
     assert "valid YAML" in str(exc.value)
 
 
+def test_library_path_strips_stray_whitespace() -> None:
+    from selecta.config import Settings
+
+    settings = Settings.model_validate({"library": {"path": "/music/lib "}})
+    assert str(settings.library.path) == "/music/lib"
+
+
 def test_watchlist_loads_entries(config_dir: Path) -> None:
     wl = load_watchlist(config_dir)
     assert len(wl.entries) == 1
