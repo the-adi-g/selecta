@@ -32,8 +32,8 @@ compatible with our AGPL-3.0 (GPLv2-or-later → GPLv3 family). Confirm at relea
 
 | Tool | License | How provided |
 |---|---|---|
-| **sldl** (`fiso64/sockseek`, formerly slsk-batchdl) | **AGPL-3.0** | Auto-downloaded pinned release (v2.6.0) into the data dir; bundled in Docker. Invoked, never imported — its AGPL does not reach our code. |
-| **keyfinder-cli** (`evanpurkhiser/keyfinder-cli`) | GPL-3.0 | apt/brew or Docker; invoked as a subprocess. |
+| **sockseek** (`fiso64/sockseek`, formerly sldl / slsk-batchdl) | **AGPL-3.0** | Auto-downloaded pinned release (v3.0.5) into the data dir at init/doctor/first sync (including inside the Docker container). Invoked, never imported — its AGPL does not reach our code. |
+| **keyfinder-cli** (`evanpurkhiser/keyfinder-cli`) | GPL-3.0 | Built from source (Docker image / `scripts/install-keyfinder.sh`); invoked as a subprocess. |
 | **libKeyFinder** (`mixxxdj/libkeyfinder`) | GPL-3.0 | Backing library for keyfinder-cli. |
 | **ffmpeg** | LGPL-2.1+ / GPL (build-dependent) | apt/brew or Docker; invoked for decode + WAV→FLAC. |
 
@@ -45,8 +45,8 @@ compatible with our AGPL-3.0 (GPLv2-or-later → GPLv3 family). Confirm at relea
 
 ## Bundled vs fetched
 
-- **Bundled in the Docker image:** ffmpeg, keyfinder-cli, the Python deps, and
-  (at build) `essentia-tensorflow`.
-- **Fetched at runtime:** the sldl binary and the Essentia model files.
+- **Bundled in the Docker image:** ffmpeg, keyfinder-cli (compiled from source
+  in a builder stage), the Python deps, and (at build) `essentia-tensorflow`.
+- **Fetched at runtime:** the sockseek binary and the Essentia model files.
 - **Never committed:** secrets (`.env`), the model cache, downloaded binaries,
   the SQLite db (all gitignored).

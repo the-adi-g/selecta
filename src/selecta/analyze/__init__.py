@@ -1,19 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Pluggable audio analysis (PRD §4.2, §10 Phase 5).
-
-The orchestrator depends only on three *protocols* — :class:`TempoProvider`,
-:class:`KeyProvider`, :class:`HighLevelProvider` — so backends (Essentia,
-keyfinder-cli, a future Mixed In Key) are swappable without touching this file.
-The heavy Essentia import lives in ``essentia_backend`` and is never imported
-here, keeping the orchestrator (and the test suite) light.
-
-This module also owns the two deterministic, backend-independent pieces:
-
-* :func:`camelot_for_key` — musical key → Camelot wheel code, via enharmonic
-  normalization so different backends' spellings agree.
-* :func:`compute_energy` — the documented 1–10 energy composite (see
-  ``docs/analysis.md``).
-"""
+"""Pluggable audio analysis: provider protocols, Camelot, energy, orchestration."""
 
 from __future__ import annotations
 
@@ -47,9 +33,7 @@ __all__ = [
 ]
 
 
-# --------------------------------------------------------------------------- #
-# Result types
-# --------------------------------------------------------------------------- #
+# --- Result types -------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -78,9 +62,7 @@ class AnalysisResult:
     danceability: float | None = None
 
 
-# --------------------------------------------------------------------------- #
-# Backend protocols
-# --------------------------------------------------------------------------- #
+# --- Backend protocols --------------------------------------------------
 
 
 @runtime_checkable
@@ -98,9 +80,7 @@ class HighLevelProvider(Protocol):
     def high_level(self, path: Path) -> HighLevel: ...
 
 
-# --------------------------------------------------------------------------- #
-# Camelot conversion
-# --------------------------------------------------------------------------- #
+# --- Camelot conversion -------------------------------------------------
 
 # Flats normalized to their sharp enharmonic so both backends' spellings agree.
 _ENHARMONIC = {
@@ -175,9 +155,7 @@ def camelot_for_key(text: str) -> str | None:
     return _CAMELOT.get(parsed)
 
 
-# --------------------------------------------------------------------------- #
-# Energy composite (documented in docs/analysis.md)
-# --------------------------------------------------------------------------- #
+# --- Energy composite (documented in docs/analysis.md) ------------------
 
 
 def _clamp01(x: float) -> float:
@@ -214,9 +192,7 @@ def compute_energy(
     return max(1, min(10, round(1 + score * 9)))
 
 
-# --------------------------------------------------------------------------- #
-# Composed analyzer
-# --------------------------------------------------------------------------- #
+# --- Composed analyzer --------------------------------------------------
 
 
 @dataclass
@@ -244,9 +220,7 @@ class Analyzer:
         )
 
 
-# --------------------------------------------------------------------------- #
-# Orchestration
-# --------------------------------------------------------------------------- #
+# --- Orchestration ------------------------------------------------------
 
 
 class FallbackKeyProvider:
@@ -285,7 +259,7 @@ def _essentia_key_factory() -> KeyProvider:
 
 
 def build_analyzer(settings: Settings, *, models_dir: Path) -> Analyzer:
-    """Compose the default analyzer from config (PRD §4.2 default composition).
+    """Compose the default analyzer from config.
 
     Backend classes are imported lazily so this returns without importing
     Essentia when a feature is disabled; the heavy import only happens when the

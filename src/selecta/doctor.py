@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Environment diagnostics for ``selecta doctor`` (PRD §8).
-
-Probes the things the pipeline needs — external tools, native libraries, and
-write access — and reports OK/missing with the exact fix for each. Probes are
-injectable so the checks themselves are unit-testable without mutating the host.
-"""
+"""Environment probes: report what's installed, missing, and how to fix it."""
 
 from __future__ import annotations
 

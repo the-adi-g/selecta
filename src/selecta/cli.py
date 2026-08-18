@@ -1,11 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The ``selecta`` command-line interface (PRD §8).
-
-Thin Typer wiring over the module layer. Global flags (``--config``,
-``--data``, ``--verbose``, ``--log-file``) are handled once in
-the callback and shared via the Typer context; each subcommand loads only what
-it needs from :class:`~selecta.config.AppPaths`.
-"""
+"""The ``selecta`` command-line interface."""
 
 from __future__ import annotations
 
@@ -87,9 +81,7 @@ def main(
     ctx.obj = AppContext(paths=resolve_paths(config, data), verbose=verbose)
 
 
-# --------------------------------------------------------------------------- #
-# Helpers
-# --------------------------------------------------------------------------- #
+# --- Helpers ------------------------------------------------------------
 
 
 def _ctx(ctx: typer.Context) -> AppContext:
@@ -119,9 +111,7 @@ def _open_db(app_ctx: AppContext) -> Database:
     return Database.open(app_ctx.paths.db_path)
 
 
-# --------------------------------------------------------------------------- #
-# Commands
-# --------------------------------------------------------------------------- #
+# --- Commands -----------------------------------------------------------
 
 
 @app.command()

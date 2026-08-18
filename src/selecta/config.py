@@ -1,24 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Layered configuration for selecta (PRD §4.1).
-
-Precedence, lowest to highest:
-
-1. **Baked-in defaults** — the field defaults on the pydantic models below.
-2. **``settings.yaml``** — global app preferences (user-edited).
-3. **Environment variables** — ``SELECTA_<SECTION>__<FIELD>`` (prefix derived
-   from :data:`~selecta.APP_NAME`), for headless/CI overrides.
-4. **Explicit ``overrides``** — passed by the caller (e.g. CLI flags).
-
-Credentials are deliberately *not* part of this graph. They load separately
-from ``.env`` / the OS keyring into :class:`Secrets`, so a secret can never
-hide in a committed YAML file (golden rule #4).
-
-The watchlist (the set of Spotify playlists / loose queries) lives in its own
-``watchlist.yaml`` and loads into :class:`Watchlist`.
-
-All filesystem locations derive from :data:`~selecta.APP_NAME` via
-:class:`AppPaths`, so renaming the project never leaves a stray path literal.
-"""
+"""Layered configuration: settings, watchlist, secrets, and app paths."""
 
 from __future__ import annotations
 
@@ -64,9 +45,7 @@ class ConfigError(ValueError):
     """Raised when configuration cannot be loaded or fails validation."""
 
 
-# --------------------------------------------------------------------------- #
-# Settings sub-models (the user-editable, non-secret config graph)
-# --------------------------------------------------------------------------- #
+# --- Settings sub-models (the user-editable, non-secret config graph) ---
 
 AudioFormat = Literal["flac", "mp3", "m4a", "ogg", "wav", "any"]
 KeyBackend = Literal["keyfinder", "essentia"]
@@ -131,7 +110,7 @@ class ScheduleSettings(_Strict):
 
 
 class TaggingSettings(_Strict):
-    """Controlled-vocabulary overrides for genre/mood (PRD §7).
+    """Controlled-vocabulary overrides for genre/mood.
 
     Each maps a *lower-cased* raw model label to a DJ-friendly label. These
     merge over the built-in defaults in :mod:`selecta.tag`, so users refine the
@@ -152,9 +131,7 @@ class Settings(_Strict):
     tagging: TaggingSettings = Field(default_factory=TaggingSettings)
 
 
-# --------------------------------------------------------------------------- #
-# Watchlist (its own file)
-# --------------------------------------------------------------------------- #
+# --- Watchlist (its own file) -------------------------------------------
 
 
 class WatchlistEntry(_Strict):
@@ -169,18 +146,16 @@ class WatchlistEntry(_Strict):
 
 
 class Watchlist(_Strict):
-    """The persisted set of sources polled on every run (PRD §15.1)."""
+    """The persisted set of sources polled on every run."""
 
     entries: list[WatchlistEntry] = Field(default_factory=list)
 
 
-# --------------------------------------------------------------------------- #
-# Secrets (.env / keyring only — never YAML, never logged)
-# --------------------------------------------------------------------------- #
+# --- Secrets (.env / keyring only — never YAML, never logged) -----------
 
 
 class Secrets(BaseSettings):
-    """Credentials, loaded from environment / ``.env`` only (PRD §12).
+    """Credentials, loaded from environment / ``.env`` only.
 
     Variable names follow external conventions (``SLSK_USER`` etc.) and are
     intentionally *not* namespaced under :data:`~selecta.APP_NAME` — they match
@@ -195,9 +170,7 @@ class Secrets(BaseSettings):
     spotify_client_secret: str | None = None
 
 
-# --------------------------------------------------------------------------- #
-# Filesystem locations — all derived from APP_NAME
-# --------------------------------------------------------------------------- #
+# --- Filesystem locations — all derived from APP_NAME -------------------
 
 
 def _xdg_dir(env_var: str, fallback: Path) -> Path:
@@ -278,9 +251,7 @@ def _env_path(var: str) -> Path | None:
     return Path(raw) if raw else None
 
 
-# --------------------------------------------------------------------------- #
-# Loaders
-# --------------------------------------------------------------------------- #
+# --- Loaders ------------------------------------------------------------
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:

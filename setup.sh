@@ -284,5 +284,5 @@ ${GREEN}${BOLD}Setup complete.${RESET}
     ${COMPOSE[*]} run --rm selecta run                    # fetch → analyze → tag
 
   Next: import ${BOLD}$DATA_DIR/library${RESET} into rekordbox and "Reload Tags"
-  (disable rekordbox's own key analysis first — see docs/rekordbox.md).
+  (disable rekordbox's own key analysis first — see docs/analysis.md).
 DONE

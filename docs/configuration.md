@@ -1,16 +1,17 @@
 # Configuration
 
-Three files live in the config directory (default: `~/.config/selecta/`, or
-`--config <dir>`, or `SELECTA_CONFIG_DIR`):
+Three files live in the config directory (default: `~/.config/selecta/` on
+Linux, `~/Library/Application Support/selecta/` on macOS; override with
+`--config <dir>` or `SELECTA_CONFIG_DIR`):
 
 | File | Contents | Tracked? |
 |---|---|---|
 | `settings.yaml` | App preferences | example committed |
-| `watchlist.yaml` | Playlists / queries to poll | example committed |
+| `watchlist.yaml` | Spotify playlists to poll | example committed |
 | `.env` | Credentials only | **gitignored** |
 
-Data (the SQLite db, downloaded sldl binary, model cache, logs) lives in the
-data dir (default `~/.local/share/selecta/`, or `--data`, or `SELECTA_DATA_DIR`).
+Data (the SQLite db, the sockseek binary, model cache, logs) lives in the data
+dir (default `~/.local/share/selecta/`, or `--data`, or `SELECTA_DATA_DIR`).
 
 ## Precedence
 
@@ -25,15 +26,15 @@ Example: `SELECTA_SCHEDULE__INTERVAL_MINUTES=15` overrides the file's value.
 ```yaml
 library:
   path: /data/library          # REQUIRED — root of the canonical library
-  name_format: "{artist} - {title}"   # tokens: {artist}{title}{album}{key}{bpm}; "/" makes subdirs
+  name_format: "{artist} - {title}"   # tokens: {artist}{title}{album}; "/" makes subdirs
   transcode_wav_to_flac: true  # .wav has no tag container
 
 sync:
   preferred_format: flac       # flac | mp3 | m4a | ogg | any
-  fallback_formats: [flac, mp3]
   min_bitrate_kbps: 320
-  sldl_release: null           # null = build-time pinned default
-  extra_args: []               # raw sldl flags, appended last (highest precedence)
+  sldl_release: null           # null = build-time pinned sockseek default
+  extra_args: []               # raw sockseek flags, appended last (highest precedence)
+                               # e.g. ["--fast-search", "--desperate", "--no-progress"]
 
 analysis:
   bpm: true
@@ -41,7 +42,7 @@ analysis:
   energy: true
   genre: true
   mood: true
-  key_backend: keyfinder       # keyfinder | essentia
+  key_backend: keyfinder       # keyfinder | essentia (keyfinder falls back to essentia)
   analyzer_version: "1"        # bump to force re-analysis
 
 schedule:
@@ -56,26 +57,28 @@ tagging:
 Unknown keys are rejected with a clear error (typos surface loudly). A missing
 required field (e.g. `library.path`) reports exactly which field and why.
 
+`sync.extra_args` is the escape hatch: any sockseek option selecta doesn't
+surface can be passed straight through — it is appended last, so it wins.
+
 ## `watchlist.yaml`
 
 ```yaml
 entries:
   - source: https://open.spotify.com/playlist/...
-    name: Inbox
-    crate: inbox
-  - source: "Bicep - Glue"
+    name: Inbox                # optional; shows up in the Grouping tag
     overrides:                 # per-source, merged over `sync`
       preferred_format: flac
 ```
 
-Manage it by hand or via `selecta add <url|query> --crate <name>`.
+Entries are Spotify playlist URLs — manage them with `selecta add <url>`.
+For a one-off track, use `selecta enqueue "Artist - Title"` instead; it goes
+into the queue, not the watchlist.
 
-## `.env` (secrets only — PRD §12)
+## `.env` (secrets only)
 
 ```
 SLSK_USER=          SLSK_PASS=
 SPOTIFY_CLIENT_ID=  SPOTIFY_CLIENT_SECRET=
-TELEGRAM_BOT_TOKEN= TELEGRAM_ALLOWED_CHAT_IDS=   # v0.2
 ```
 
 Never put secrets in YAML, never pass them as CLI flags (shell history), never

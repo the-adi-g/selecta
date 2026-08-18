@@ -1,18 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Library ingestion and deduplication (PRD §4 [library], §10 Phase 4).
-
-Responsibilities:
-
-* **Ingest** a downloaded file into the canonical library: optionally transcode
-  ``.wav`` → FLAC (``.wav`` has no tag container), lay it out per
-  ``name_format``, and compute its content hash.
-* **Deduplicate** by content hash (inherent — the DB enforces it) and by a
-  normalized ``artist + title`` key, keeping the preferred copy
-  (lossless > higher bitrate).
-
-ffmpeg is the only heavy/native dependency here; it is invoked as a subprocess
-and injectable so the core test suite never needs it.
-"""
+"""Library ingest: metadata, naming, WAV→FLAC transcode, and dedup."""
 
 from __future__ import annotations
 
@@ -52,9 +39,7 @@ _WS = re.compile(r"\s+")
 _NON_ALNUM = re.compile(r"[^a-z0-9]+")
 
 
-# --------------------------------------------------------------------------- #
-# Metadata
-# --------------------------------------------------------------------------- #
+# --- Metadata -----------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -113,9 +98,7 @@ def _parse_filename(stem: str) -> tuple[str | None, str | None]:
     return None, stem.strip() or None
 
 
-# --------------------------------------------------------------------------- #
-# Normalization + quality
-# --------------------------------------------------------------------------- #
+# --- Normalization + quality --------------------------------------------
 
 
 def _norm_text(value: str | None) -> str:
@@ -141,9 +124,7 @@ def quality_rank(
     return (lossless, bitrate_kbps or 0, size)
 
 
-# --------------------------------------------------------------------------- #
-# Filename rendering
-# --------------------------------------------------------------------------- #
+# --- Filename rendering -------------------------------------------------
 
 
 class _DefaultDict(dict[str, str]):
@@ -177,9 +158,7 @@ def render_relative_path(name_format: str, meta: TrackMeta) -> Path:
     return Path(rendered)
 
 
-# --------------------------------------------------------------------------- #
-# Transcoding (ffmpeg, injectable)
-# --------------------------------------------------------------------------- #
+# --- Transcoding (ffmpeg, injectable) -----------------------------------
 
 Transcoder = Callable[[Path, Path], None]
 
@@ -192,9 +171,7 @@ def ffmpeg_transcode_to_flac(src: Path, dst: Path) -> None:  # pragma: no cover 
     )
 
 
-# --------------------------------------------------------------------------- #
-# Ingest
-# --------------------------------------------------------------------------- #
+# --- Ingest -------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -336,9 +313,7 @@ def _hinted_reader(
     return _read
 
 
-# --------------------------------------------------------------------------- #
-# Dedup
-# --------------------------------------------------------------------------- #
+# --- Dedup --------------------------------------------------------------
 
 
 @dataclass

@@ -10,3 +10,22 @@ of the removed v0.2 features).
   Soulseek candidate selection via `sldl --print` (removed in 0.3.0).
 - **Telegram listener** — `selecta listen`: a long-poll Telegram bot with a
   chat-ID allowlist that enqueued tracks sent to it on the go (removed in 0.3.0).
+- **Beatgrid / cue generation** — precompute beatgrids and hot cues instead of
+  letting rekordbox do it on import.
+- **rekordbox.xml export** — write a collection XML so playlists/crates import
+  in one step instead of tag-reload.
+- **Transfer module** — sync the tagged library to the DJ machine (Syncthing /
+  rsync) as a pipeline step.
+- **Mixed In Key backend** — an alternative KeyProvider for people who own MIK.
+- **Smart crates** — auto-generate playlists/crates from analysis (genre, mood,
+  BPM range, Camelot-compatible sets).
+- **M3U export** — write per-playlist .m3u files from the recorded
+  playlist membership, next to the library.
+- **Per-platform sockseek SHA-256 pinning** — `ensure_sldl` already accepts
+  `expected_sha256`; record per-asset checksums at pin-bump time.
+- **Spotify OAuth tooling** — user-login mode enabling: private playlists +
+  Liked Songs ingestion, library snapshot/diff ("what did I add this week?"),
+  cross-playlist dedupe reports, and writing analysis-driven playlists back to
+  Spotify (harmonic/energy-sorted sets, genre/mood auto-crates, BPM-range
+  playlists). Spotify has no audio features anymore, so selecta's local
+  analysis is the differentiator here.

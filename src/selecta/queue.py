@@ -1,14 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The request queue: enqueue, multi-playlist polling, drain.
-
-Watched Spotify playlists and one-off ``enqueue`` requests feed one shared
-:data:`queue`, with **pre-search deduplication** as the third dedup
-point (after content-hash and prefer-lossless): before spending a Soulseek
-search, a candidate is matched against existing tracks *and* active queue rows.
-
-This module is deterministic and offline-testable: Spotify reading and the sldl
-runner are both injected.
-"""
+"""The request queue: enqueue, playlist polling, drain."""
 
 from __future__ import annotations
 
@@ -68,7 +59,7 @@ def enqueue(
 ) -> EnqueueResult:
     """Add a request to the queue unless it's already a track or in flight.
 
-    Pre-search dedup (§15.2): if the normalized artist+title already exists as a
+    Pre-search dedup: if the normalized artist+title already exists as a
     track or an active queue row, no search is queued — and if it matched an
     existing track and ``playlist_id`` is given, membership is recorded.
     """
@@ -118,7 +109,7 @@ def poll_playlists(
     *,
     reader: PlaylistReader = read_playlist_tracks,
 ) -> PollSummary:
-    """Poll every watched Spotify playlist and enqueue the diff (§15.1A).
+    """Poll every watched Spotify playlist and enqueue the diff.
 
     Non-Spotify watchlist entries are left for ``sync``; each Spotify track that
     isn't already present is enqueued, with playlist membership recorded for

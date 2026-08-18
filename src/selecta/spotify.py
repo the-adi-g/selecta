@@ -1,11 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Spotify playlist reading (v0.2, PRD §15.1A).
-
-Spotify is used **only to list playlist tracks** — never audio features
-(deprecated Nov 2024) and never audio. spotipy is an optional dependency
-(``selecta[spotify]``) imported lazily; the reader is injectable so polling is
-testable without network or credentials.
-"""
+"""Spotify playlist reading (track listings only; no audio features)."""
 
 from __future__ import annotations
 

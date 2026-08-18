@@ -1,10 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""keyfinder-cli backend: musical key via a subprocess (PRD §1, §4.2).
-
-keyfinder-cli (and libKeyFinder) are GPL. We invoke keyfinder-cli **only as a
-subprocess** — aggregation, not linking — so its GPL does not reach our code
-(golden rule #5). The subprocess runner is injectable so tests never shell out.
-"""
+"""Musical key via the keyfinder-cli subprocess (GPL tool; never imported)."""
 
 from __future__ import annotations
 

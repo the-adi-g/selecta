@@ -5,7 +5,7 @@ lives *structurally* in only two places — this package directory and
 ``pyproject.toml`` (``[project].name`` + the console-script entry point).
 Everything at runtime (CLI name, config/data directories, db and log paths,
 log prefixes, service/image names) derives from :data:`APP_NAME`, so renaming
-the project is a one-line change rather than a find-and-replace (PRD §5.4).
+the project is a one-line change rather than a find-and-replace.
 """
 
 from __future__ import annotations

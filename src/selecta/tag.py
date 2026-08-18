@@ -1,27 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Format-aware tag writing with mutagen, mapped to rekordbox fields (PRD §7).
-
-The tag mapping is the whole contract with rekordbox. Each feature is written
-into the field rekordbox reads and exposes as a sortable column, in the right
-container per format:
-
-==========  ==============  ===================  =========================
-feature     mp3 (ID3v2.4)   flac/ogg (Vorbis)    m4a (MP4 atom)
-==========  ==============  ===================  =========================
-BPM         TBPM            BPM                  tmpo
-Key         TKEY            INITIALKEY           ----:com.apple.iTunes:initialkey
-Comment     COMM            COMMENT              ©cmt   (camelot + energy)
-Genre       TCON            GENRE                ©gen
-Grouping    GRP1            GROUPING             ©grp   (mood + source playlist)
-==========  ==============  ===================  =========================
-
-Writing is **idempotent** (re-tagging replaces only these fields, leaving any
-other tags intact) and the **Camelot code goes in the key field** so rekordbox's
-Key column sorts harmonically (the musical key + energy live in the comment).
-
-mutagen is pure-Python; ``.wav`` has no tag container (handled upstream by the
-library's WAV→FLAC transcode), so it is rejected here.
-"""
+"""Format-aware tag writing into the fields rekordbox reads."""
 
 from __future__ import annotations
 
@@ -46,9 +24,7 @@ class TagError(RuntimeError):
     """Raised when a file's format has no usable tag container."""
 
 
-# --------------------------------------------------------------------------- #
-# Controlled vocabulary (DJ-friendly; merged with user overrides from config)
-# --------------------------------------------------------------------------- #
+# --- Controlled vocabulary (DJ-friendly; merged with user overrides from config) ---
 
 DEFAULT_GENRE_VOCAB: dict[str, str] = {
     "deep house": "House",
@@ -92,9 +68,7 @@ def map_vocab(label: str | None, vocab: dict[str, str]) -> str | None:
     return vocab.get(label.strip().lower(), label)
 
 
-# --------------------------------------------------------------------------- #
-# The value bundle written to a file
-# --------------------------------------------------------------------------- #
+# --- The value bundle written to a file ---------------------------------
 
 
 @dataclass(frozen=True)
@@ -124,9 +98,7 @@ class TagValues:
         return " | ".join(parts) or None
 
 
-# --------------------------------------------------------------------------- #
-# Format-aware writers
-# --------------------------------------------------------------------------- #
+# --- Format-aware writers -----------------------------------------------
 
 
 def write_tags(path: Path, values: TagValues) -> None:
@@ -203,9 +175,7 @@ def _write_mp4(path: Path, values: TagValues) -> None:
     audio.save()
 
 
-# --------------------------------------------------------------------------- #
-# Orchestration
-# --------------------------------------------------------------------------- #
+# --- Orchestration ------------------------------------------------------
 
 
 @dataclass

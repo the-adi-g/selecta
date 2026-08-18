@@ -73,38 +73,8 @@ Things that are practical to build on top of the API:
 - **Provenance** — every downloaded file already knows which playlist(s) it came
   from; that can ride into the file's Grouping tag for rekordbox crates.
 
-## Reorganising music & playlists — what's possible
+## Going further
 
-The powerful move is combining **Spotify's organisation** (your playlists, saves,
-metadata) with **selecta's local analysis** (BPM, Camelot key, energy, genre,
-mood) — precisely the audio traits Spotify no longer exposes.
-
-Concrete ideas, and what each needs:
-
-| Idea | Needs | Notes |
-|---|---|---|
-| **Harmonic / energy-sorted playlists** — reorder a playlist by Camelot wheel then energy for smoother sets | OAuth write + local analysis | Match Spotify URIs ↔ analyzed library, sort, `playlist_reorder`/rebuild |
-| **Auto-crate by genre/mood** — split a big "liked" dump into House / Techno / DnB / Chill playlists | OAuth write + local analysis | Uses selecta's controlled vocab (see [analysis.md](analysis.md)) |
-| **BPM-range playlists** — e.g. "124–128 warmup", "peak 130+" | OAuth write + local analysis | Trait comes from Essentia, not Spotify |
-| **Dedupe & merge** — collapse duplicates across playlists, remove dead/relinked tracks | OAuth write | Metadata-only; no analysis needed |
-| **Archive → download** — mirror a Spotify playlist into your owned, tagged library | Client Credentials (public) or OAuth (private) | This is the core selecta flow today |
-| **Metadata tidy** — sort by artist/album/date-added/popularity, backfill genres from Spotify *artist* genres | OAuth (for private) | Artist genres are still available; track audio-features are not |
-| **Rebalance by "freshness"** — surface saves you never play using recently-played/top data | OAuth (`user-top-read`, recently-played) | Read-only |
-
-**Hard limits to know:** playlist edits need OAuth scopes; adds are 100 tracks per
-request; a playlist maxes at ~10,000 tracks; the API is rate-limited (batch and
-back off). And again — **no Spotify audio features**, so any "sort by energy/key"
-must use selecta's local analysis (which is exactly why it exists).
-
-## Want me to build any of this?
-
-The natural next feature is an **OAuth mode** for selecta (`spotify login`,
-cached token) plus a couple of commands on top of it — e.g.:
-
-- `spotify pull` — snapshot your playlists + Liked Songs into the DB (tracking).
-- `spotify crates` — generate genre/mood/BPM/harmonic playlists **back into
-  Spotify** from the analyzed library.
-
-These are additive and don't touch the download/analyze/tag core. Say the word
-and I'll scope it as a proper phase. Until then, the read-only playlist ingestion
-above works with just the Client ID/Secret.
+Ideas that build on this — OAuth login, private playlists / Liked Songs
+ingestion, library snapshot & diff, and writing analysis-driven playlists back
+to Spotify — live in [FUTURE.md](../FUTURE.md).

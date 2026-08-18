@@ -1,21 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Essentia pretrained-model cache (PRD §5.2, §10 Phase 5).
-
-The MTG pretrained models (genre/mood/danceability) are **fetched at runtime**,
-checksum-verified, and cached — never committed (golden rule re: model cache).
-Network access goes through an injectable fetcher so tests stay offline.
-
-The genre/mood/danceability classifiers are *two-stage*: a shared Discogs-EffNet
-embedding model turns audio into a 1280-d embedding, and each lightweight
-classification head maps that embedding to labels. We therefore cache the
-embedding model once plus one head per feature. See
-:mod:`selecta.analyze.essentia_backend` for how they are composed.
-
-.. note::
-   URLs + SHA-256 checksums were taken from the Essentia MTG model zoo
-   (https://essentia.upf.edu/models/) and verified by download (2026-06). The
-   models are licensed **CC BY-NC-SA 4.0** (non-commercial) — see THIRD_PARTY.md.
-"""
+"""Download, checksum-verify, and cache the Essentia model files."""
 
 from __future__ import annotations
 

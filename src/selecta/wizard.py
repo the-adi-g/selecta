@@ -1,16 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Interactive first-run setup for ``selecta init`` (PRD §8, §12).
-
-Generates the three config layers — ``settings.yaml``, ``watchlist.yaml``,
-``.env`` — from the user's answers, with friendly explanations along the way.
-The prompting/printing functions are injected so the file-writing logic is
-unit-testable with scripted input, and so secrets are collected via a no-echo
-prompt and written only to a ``0600`` ``.env`` (never YAML, never the terminal).
-
-The generated ``settings.yaml`` is **self-documenting** — it carries inline
-comments (including where to add extra sldl flags) so the user can refine it
-later without reading the docs.
-"""
+"""Interactive first-run setup for ``selecta init``."""
 
 from __future__ import annotations
 

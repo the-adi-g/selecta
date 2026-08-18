@@ -1,21 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Essentia backend: tempo, key fallback, and high-level MTG models (PRD §4.2).
-
-Essentia is AGPL-3.0 and is *imported* (not subprocessed) — which is why this
-whole project is AGPL-3.0 (golden rule #5). The import is deliberately lazy
-(inside methods) so this module — and the lighter pipeline around it — loads
-fine on a machine without ``essentia-tensorflow`` installed; the heavy
-dependency is only required when analysis actually runs.
-
-Install it via the optional extra: ``pip install 'selecta[analysis]'``.
-
-The genre/mood/danceability models are two-stage: the shared Discogs-EffNet
-model produces a 1280-d embedding per audio patch, and each lightweight head
-classifies that embedding. We compute the embedding **once per file** and feed
-every head, then reduce each head's per-patch predictions by mean. The pure
-reduction/label-selection helpers are unit-tested directly; the Essentia calls
-that produce the raw arrays are not (they need the native models).
-"""
+"""Essentia backends: tempo, key, and the two-stage EffNet high-level models."""
 
 from __future__ import annotations
 
@@ -56,9 +40,7 @@ def _import_essentia_standard() -> Any:
     return es
 
 
-# --------------------------------------------------------------------------- #
-# Pure helpers (no Essentia) — unit-tested directly
-# --------------------------------------------------------------------------- #
+# --- Pure helpers (no Essentia) — unit-tested directly ------------------
 
 
 def _genre_label_from_probs(
@@ -68,7 +50,7 @@ def _genre_label_from_probs(
 
     Discogs-400 labels are ``Group---Style`` (e.g. ``Electronic---House``); the
     style after ``---`` is what the genre vocabulary (docs/analysis.md) maps, so
-    return that. Vocabulary mapping itself happens at tag time (§7).
+    return that. Vocabulary mapping itself happens at tag time.
     """
     if len(probs) == 0 or not classes:
         return None
@@ -113,9 +95,7 @@ def _mean_over_patches(predictions: Any) -> np.ndarray:
     return arr.mean(axis=0) if arr.ndim == 2 else arr
 
 
-# --------------------------------------------------------------------------- #
-# Tempo + key
-# --------------------------------------------------------------------------- #
+# --- Tempo + key --------------------------------------------------------
 
 
 class EssentiaTempo:
@@ -139,9 +119,7 @@ class EssentiaKey:
         return KeyResult(key=key_str, camelot=camelot_for_key(key_str))
 
 
-# --------------------------------------------------------------------------- #
-# High-level MTG models (two-stage: shared embedding + per-feature heads)
-# --------------------------------------------------------------------------- #
+# --- High-level MTG models (two-stage: shared embedding + per-feature heads) ---
 
 
 class EssentiaModels:
@@ -149,7 +127,7 @@ class EssentiaModels:
 
     Requires the cached MTG models (see :mod:`selecta.models_cache`). Mapping of
     raw model labels to the DJ-friendly controlled vocabulary happens at tag time
-    (PRD §7); this provider returns the model's own labels plus a derived energy.
+   ; this provider returns the model's own labels plus a derived energy.
     """
 
     def __init__(self, models_dir: Path) -> None:

@@ -53,7 +53,7 @@ for anything missing or misconfigured. Most issues below are also surfaced there
   above). BPM and key can come from lighter backends, so they may populate first.
 
 **rekordbox shows its own key instead of my Camelot code**
-: rekordbox re-analysed the track. See [rekordbox.md](rekordbox.md): disable
+: rekordbox re-analysed the track. See [analysis.md](analysis.md): disable
   rekordbox's own key analysis (or set it to read from tags), then **Reload Tags**.
 
 ## Config & secrets

@@ -1,4 +1,4 @@
-"""Phase 10: documentation + licensing are present and cover the key topics."""
+"""Documentation + licensing are present and cover the key topics."""
 
 from __future__ import annotations
 
@@ -15,23 +15,24 @@ def test_license_is_full_agpl() -> None:
 
 def test_readme_covers_required_sections() -> None:
     text = (ROOT / "README.md").read_text()
-    for needle in ("rekordbox", "Legal & licensing", "AGPL-3.0", "Prerequisites", "CLI reference"):
+    for needle in ("rekordbox", "Legal & licensing", "AGPL-3.0", "Prerequisites",
+                   "CLI reference", "guide"):
         assert needle in text, needle
 
 
-def test_third_party_lists_essentia_agpl() -> None:
-    text = (ROOT / "THIRD_PARTY.md").read_text()
+def test_licenses_file_lists_essentia_agpl() -> None:
+    text = (ROOT / "LICENSES.md").read_text()
     assert "essentia" in text.lower()
     assert "AGPL-3.0" in text
-    assert "sldl" in text  # subprocess tool recorded
+    assert "sockseek" in text  # subprocess tool recorded
 
 
 def test_docs_pages_exist_with_headings() -> None:
     pages = {
-        "docs/architecture.md": "# Architecture",
         "docs/configuration.md": "# Configuration",
         "docs/analysis.md": "# Analysis",
-        "docs/rekordbox.md": "# rekordbox",
+        "docs/spotify.md": "# Spotify",
+        "docs/troubleshooting.md": "# Troubleshooting",
     }
     for rel, heading in pages.items():
         assert (ROOT / rel).read_text().startswith(heading), rel
@@ -41,8 +42,16 @@ def test_analysis_doc_documents_energy_formula() -> None:
     text = (ROOT / "docs" / "analysis.md").read_text()
     assert "Energy formula" in text
     assert "loudness_db + 60" in text  # the documented normalization
+    assert "Reload Tags" in text  # rekordbox workflow merged in
 
 
-def test_ingestion_doc_covers_queue() -> None:
-    text = (ROOT / "docs" / "ingestion.md").read_text()
-    assert "queue" in text
+def test_future_holds_removed_features() -> None:
+    text = (ROOT / "FUTURE.md").read_text()
+    for needle in ("Telegram", "LLM", "rekordbox.xml"):
+        assert needle in text, needle
+
+
+def test_superseded_docs_are_gone() -> None:
+    for rel in ("PRD.md", "VERIFY.md", "THIRD_PARTY.md",
+                "docs/architecture.md", "docs/ingestion.md", "docs/rekordbox.md"):
+        assert not (ROOT / rel).exists(), rel

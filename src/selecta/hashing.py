@@ -1,11 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Content hashing — the backbone of the pipeline's idempotency (golden rule #6).
-
-Hashing over *file content* (not path) means a track that is renamed, moved,
-or re-downloaded to a different location is recognised as the same track, so it
-is never re-analysed or duplicated. Shared by ``sync`` (track identity) and
-``library`` (dedup).
-"""
+"""Streaming SHA-256 helpers."""
 
 from __future__ import annotations
 

@@ -1,17 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""SQLite schema, migrations, and a typed data-access layer (PRD §6).
-
-SQLite is the single source of truth for pipeline state. The sldl ``_index.csv``
-is treated as sldl's scratch file — parsed (Phase 3) but never authoritative.
-
-Idempotency (golden rule #6) is enforced here: tracks are keyed by
-``content_hash`` so renames/moves/re-rips never create duplicates or trigger
-redundant re-analysis, and ``upsert_track`` never downgrades a track's status.
-
-Migrations are an append-only list indexed by a ``schema_version`` row, so a
-new table (e.g. the v0.2 ``queue``) is added as the next migration without
-touching earlier ones.
-"""
+"""SQLite state store: schema migrations and a typed data-access layer."""
 
 from __future__ import annotations
 
@@ -46,7 +34,7 @@ class TrackStatus(StrEnum):
 
 
 class QueueStatus(StrEnum):
-    """Lifecycle of an on-the-go ingestion request (v0.2, PRD §15.3)."""
+    """Lifecycle of an on-the-go ingestion request."""
 
     PENDING = "pending"
     RESOLVING = "resolving"
@@ -67,16 +55,14 @@ _ACTIVE_QUEUE_STATUSES = (
 
 
 class SourceChannel(StrEnum):
-    """Where an ingestion request came from (v0.2, PRD §15.3)."""
+    """Where an ingestion request came from."""
 
     SPOTIFY_POLL = "spotify_poll"
     TELEGRAM = "telegram"
     CLI = "cli"
 
 
-# --------------------------------------------------------------------------- #
-# Row dataclasses (typed views over query results)
-# --------------------------------------------------------------------------- #
+# --- Row dataclasses (typed views over query results) -------------------
 
 
 @dataclass(frozen=True)
@@ -129,9 +115,7 @@ class QueueItem:
     playlist_id: int | None = None
 
 
-# --------------------------------------------------------------------------- #
-# Migrations (append-only; index == position in this list)
-# --------------------------------------------------------------------------- #
+# --- Migrations (append-only; index == position in this list) -----------
 
 _MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = []
 
@@ -197,7 +181,7 @@ def _m0001_initial(conn: sqlite3.Connection) -> None:
 
 @_migration
 def _m0002_queue(conn: sqlite3.Connection) -> None:
-    # v0.2 on-the-go ingestion queue (PRD §15.3). Appended as migration #2 so
+    # The request queue. Appended as migration #2 so
     # existing v0.1 databases upgrade by running only this step.
     conn.executescript(
         """
@@ -224,9 +208,7 @@ def _m0003_queue_playlist(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE queue ADD COLUMN playlist_id INTEGER REFERENCES playlists(id)")
 
 
-# --------------------------------------------------------------------------- #
-# Connection + migration
-# --------------------------------------------------------------------------- #
+# --- Connection + migration ---------------------------------------------
 
 
 def _utcnow() -> str:
@@ -268,9 +250,7 @@ def migrate(conn: sqlite3.Connection) -> int:
     return len(_MIGRATIONS)
 
 
-# --------------------------------------------------------------------------- #
-# Data-access layer
-# --------------------------------------------------------------------------- #
+# --- Data-access layer --------------------------------------------------
 
 
 class Database:
@@ -512,7 +492,7 @@ class Database:
         ).fetchone()
         return _to_sync_run(row)
 
-    # -- queue (v0.2) ----------------------------------------------------- #
+    # -- queue ------------------------------------------------------------ #
 
     def enqueue_raw(
         self,
@@ -590,9 +570,7 @@ class Database:
         return [t for t in (_to_track(r) for r in rows) if t is not None]
 
 
-# --------------------------------------------------------------------------- #
-# Row -> dataclass helpers
-# --------------------------------------------------------------------------- #
+# --- Row -> dataclass helpers -------------------------------------------
 
 
 def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:

@@ -1,26 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""sldl (Soulseek downloader) wrapper: auto-download, invocation, ingestion.
-
-This module wraps the external ``sldl`` tool (PRD §5.3). sldl is **only ever
-invoked as a subprocess** — never imported — to keep its copyleft license at
-arm's length (golden rule #5).
-
-Three responsibilities:
-
-* :func:`ensure_sldl` — fetch the pinned release binary into ``bin/`` and
-  verify it. Network access goes through an injectable :data:`Fetcher`.
-* :func:`render_invocation` — turn config + secrets + a source into an argv and
-  a separate env. Credentials ride in ``env``, **never argv** (PRD §12).
-* :func:`run_sync` — run sldl per watchlist source, parse its ``_index.csv``,
-  and upsert tracks + playlist membership + a ``sync_runs`` row. The
-  subprocess runner is injectable so tests never touch the network.
-
-.. note::
-   The sldl repo/release/asset names and CLI flags below were verified against
-   the upstream ``fiso64/sockseek`` ``v2.6.0`` release (the project was renamed
-   slsk-batchdl → sldl → sockseek). They are centralised here so a future rename
-   or flag change is a one-line edit.
-"""
+"""sockseek wrapper: binary provisioning, invocation rendering, sync runs."""
 
 from __future__ import annotations
 
@@ -87,9 +66,7 @@ class SldlError(RuntimeError):
     """Raised when the sldl binary cannot be provisioned or a sync fails fatally."""
 
 
-# --------------------------------------------------------------------------- #
-# Platform detection + asset URL
-# --------------------------------------------------------------------------- #
+# --- Platform detection + asset URL -------------------------------------
 
 
 @dataclass(frozen=True)
@@ -173,9 +150,7 @@ def installed_binary_path(
     return bin_dir / f"sockseek-{release}{suffix}"
 
 
-# --------------------------------------------------------------------------- #
-# Binary provisioning
-# --------------------------------------------------------------------------- #
+# --- Binary provisioning ------------------------------------------------
 
 Fetcher = Callable[[str], bytes]
 
@@ -256,9 +231,7 @@ def _find_binary_member(archive: zipfile.ZipFile, binary_name: str) -> str:
     raise SldlError(f"{binary_name!r} not found in sockseek release archive")
 
 
-# --------------------------------------------------------------------------- #
-# Invocation rendering (creds in a 0600 config file, never argv)
-# --------------------------------------------------------------------------- #
+# --- Invocation rendering (creds in a 0600 config file, never argv) -----
 
 
 @dataclass(frozen=True)
@@ -296,7 +269,7 @@ def render_invocation(
     """Build the sldl argv (+ credential config) for one watchlist source.
 
     Per-source ``overrides`` win over global ``sync`` settings, and the user's
-    raw ``extra_args`` are appended **last** so they have the final word (§4.1).
+    raw ``extra_args`` are appended **last** so they have the final word.
     Credentials never enter argv: when present they are rendered into a config
     file (written by the caller to ``config_path`` with 0600 perms) and passed
     via ``--config``. ``config_path`` defaults to ``<index_path>.conf``.
@@ -324,7 +297,7 @@ def render_invocation(
         resolved_config = config_path or index_path.with_suffix(".conf")
         argv += [_FLAG_CONFIG, str(resolved_config)]
 
-    argv.extend(sync.extra_args)  # highest precedence (§4.1)
+    argv.extend(sync.extra_args)  # highest precedence
 
     return Invocation(
         argv=argv,
@@ -355,9 +328,7 @@ def _remove_credential_config(invocation: Invocation) -> None:
         invocation.config_path.unlink(missing_ok=True)
 
 
-# --------------------------------------------------------------------------- #
-# Index parsing
-# --------------------------------------------------------------------------- #
+# --- Index parsing ------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -394,7 +365,7 @@ def _pick(row: Mapping[str, str], field_name: str) -> str | None:
 def parse_index(csv_text: str) -> list[IndexEntry]:
     """Parse an sldl ``_index.csv`` into structured, success-flagged entries.
 
-    Treated as sldl's scratch file (PRD §6): tolerant of column-name variants,
+    Treated as sldl's scratch file: tolerant of column-name variants,
     skips rows without a usable filepath.
     """
     entries: list[IndexEntry] = []
@@ -417,9 +388,7 @@ def parse_index(csv_text: str) -> list[IndexEntry]:
     return entries
 
 
-# --------------------------------------------------------------------------- #
-# Sync orchestration
-# --------------------------------------------------------------------------- #
+# --- Sync orchestration -------------------------------------------------
 
 
 @dataclass
