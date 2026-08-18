@@ -360,7 +360,7 @@ def _track_quality(track: Track) -> tuple[int, int, int]:
     return quality_rank(track.format, bitrate_kbps=bitrate, size=path.stat().st_size)
 
 
-def dedup(db: Database, *, dry_run: bool = False) -> DedupResult:
+def dedup(db: Database) -> DedupResult:
     """Collapse tracks sharing a normalized artist+title key.
 
     Keeps the highest-quality copy (lossless > bitrate > size) and removes the
@@ -388,8 +388,7 @@ def dedup(db: Database, *, dry_run: bool = False) -> DedupResult:
             if track.id == keeper.id:
                 continue
             result.removed.append(track.id)
-            if not dry_run:
-                _delete_track(db, track, result, keeper_path=keeper_path)
+            _delete_track(db, track, result, keeper_path=keeper_path)
 
     return result
 

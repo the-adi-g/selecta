@@ -258,17 +258,6 @@ def test_dedup_remix_not_collapsed(tmp_path: Path) -> None:
     assert set(result.kept) == {orig, remix}
 
 
-def test_dedup_dry_run_changes_nothing(tmp_path: Path) -> None:
-    db = Database.open(":memory:")
-    lib = tmp_path / "lib"
-    _add_file_track(db, lib, "a.mp3", b"mp3", artist="X", title="Y", fmt="mp3")
-    _add_file_track(db, lib, "a.flac", b"flac", artist="X", title="Y", fmt="flac")
-    result = dedup(db, dry_run=True)
-    assert len(result.removed) == 1
-    assert result.files_deleted == []
-    assert db.conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 2
-
-
 # --------------------------------------------------------------------------- #
 # Real ffmpeg transcode (heavy native dep — opt-in via -m native)
 # --------------------------------------------------------------------------- #

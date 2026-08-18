@@ -129,7 +129,7 @@ class TagValues:
 # --------------------------------------------------------------------------- #
 
 
-def write_tags(path: Path, values: TagValues, *, dry_run: bool = False) -> None:
+def write_tags(path: Path, values: TagValues) -> None:
     """Write ``values`` into ``path`` using the writer for its format."""
     suffix = path.suffix.lower()
     if suffix == ".mp3":
@@ -142,8 +142,6 @@ def write_tags(path: Path, values: TagValues, *, dry_run: bool = False) -> None:
         raise TagError(f"{path} is WAV (no tag container); transcode to FLAC on ingest.")
     else:
         raise TagError(f"Unsupported format for tagging: {path.suffix!r}")
-    if dry_run:
-        return
     writer(path, values)
 
 
@@ -237,7 +235,7 @@ def _build_values(
     )
 
 
-def tag_tracks(db: Database, settings: Settings, *, dry_run: bool = False) -> TagSummary:
+def tag_tracks(db: Database, settings: Settings) -> TagSummary:
     """Tag every ``analyzed`` track and advance it to ``tagged``.
 
     Idempotent and resumable: only ``analyzed`` tracks are selected, and the
@@ -260,13 +258,12 @@ def tag_tracks(db: Database, settings: Settings, *, dry_run: bool = False) -> Ta
                 mood_vocab=mood_vocab,
                 source_names=_source_names(db, track),
             )
-            write_tags(Path(track.filepath), values, dry_run=dry_run)
+            write_tags(Path(track.filepath), values)
         except (TagError, OSError) as exc:
             summary.failed += 1
             summary.failures.append((track.id, str(exc)))
             continue
-        if not dry_run:
-            db.set_status(track.id, TrackStatus.TAGGED)
+        db.set_status(track.id, TrackStatus.TAGGED)
         summary.tagged += 1
     return summary
 

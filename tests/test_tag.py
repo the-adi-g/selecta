@@ -117,14 +117,6 @@ def test_unknown_format_rejected(tmp_path: Path) -> None:
         write_tags(other, TagValues(bpm=120))
 
 
-def test_dry_run_writes_nothing(flac_file: Path) -> None:
-    import mutagen
-
-    write_tags(flac_file, TagValues(bpm=128), dry_run=True)
-    audio = mutagen.File(flac_file)
-    assert "BPM" not in audio
-
-
 # --------------------------------------------------------------------------- #
 # Orchestration over the DB
 # --------------------------------------------------------------------------- #
@@ -150,17 +142,6 @@ def test_tag_tracks_advances_status_and_groups_source(flac_file: Path) -> None:
     assert audio["GENRE"] == ["House"]  # mapped via vocab
     # Grouping = mapped mood ("Peak") + source playlist name ("Inbox").
     assert audio["GROUPING"] == ["Peak | Inbox"]
-
-
-def test_tag_tracks_dry_run_keeps_status(flac_file: Path) -> None:
-    db = Database.open(":memory:")
-    settings = Settings.model_validate({"library": {"path": str(flac_file.parent)}})
-    tid = db.upsert_track(content_hash="h", filepath=str(flac_file))
-    db.set_status(tid, TrackStatus.ANALYZED)
-    db.record_analysis(tid, analyzer_version="1", bpm=128)
-    summary = tag_tracks(db, settings, dry_run=True)
-    assert summary.tagged == 1
-    assert db.get_track(tid).status == TrackStatus.ANALYZED.value  # type: ignore[union-attr]
 
 
 # --------------------------------------------------------------------------- #

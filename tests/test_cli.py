@@ -1,8 +1,7 @@
-"""Phase 7: CLI happy paths and --dry-run via Typer's CliRunner.
+"""CLI happy paths via Typer's CliRunner.
 
-No command under test touches the network: sync is exercised only in --dry-run
-(render-only) mode, and analyze avoids building the Essentia analyzer unless
-there is real work and it is not a dry run.
+No command under test touches the network; analyze avoids building the
+Essentia analyzer unless there is real work.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ from typer.testing import CliRunner
 from selecta import APP_NAME
 from selecta.cli import app
 from selecta.config import resolve_paths
-from selecta.db import Database, TrackStatus
+from selecta.db import Database
 
 runner = CliRunner()
 
@@ -63,24 +62,6 @@ def test_add_is_idempotent(env: tuple[Path, Path, list[str]]) -> None:
     assert "1 sources watched" in result.output  # not duplicated
 
 
-def test_add_dry_run_writes_nothing(env: tuple[Path, Path, list[str]]) -> None:
-    config_dir, _data, flags = env
-    result = runner.invoke(app, [*flags, "--dry-run", "add", "spotify://p1"])
-    assert result.exit_code == 0
-    assert "would add" in result.output.lower()
-    assert not (config_dir / "watchlist.yaml").exists()  # no mutation under dry-run
-
-
-def test_enqueue_dry_run_inserts_nothing(env: tuple[Path, Path, list[str]]) -> None:
-    _config, data_dir, flags = env
-    result = runner.invoke(app, [*flags, "--dry-run", "enqueue", "Four Tet - Baby"])
-    assert result.exit_code == 0
-    assert "would queue" in result.output.lower()
-    db = _db(data_dir)
-    assert db.conn.execute("SELECT COUNT(*) FROM queue").fetchone()[0] == 0
-    db.close()
-
-
 def test_status_on_empty_db(env: tuple[Path, Path, list[str]]) -> None:
     _config, _data, flags = env
     result = runner.invoke(app, [*flags, "status"])
@@ -98,17 +79,6 @@ def test_status_reflects_counts(env: tuple[Path, Path, list[str]]) -> None:
     assert "downloaded" in result.output
 
 
-def test_sync_dry_run_renders_without_network(env: tuple[Path, Path, list[str]]) -> None:
-    config_dir, _data, flags = env
-    (config_dir / "watchlist.yaml").write_text(
-        "entries:\n  - source: spotify://p1\n", encoding="utf-8"
-    )
-    result = runner.invoke(app, [*flags, "--dry-run", "sync"])
-    assert result.exit_code == 0
-    assert "would run" in result.output
-    assert "spotify://p1" in result.output
-
-
 def test_sync_empty_watchlist(env: tuple[Path, Path, list[str]]) -> None:
     _config, _data, flags = env
     result = runner.invoke(app, [*flags, "sync"])
@@ -123,31 +93,9 @@ def test_analyze_nothing_to_do(env: tuple[Path, Path, list[str]]) -> None:
     assert "Nothing to analyze" in result.output
 
 
-def test_analyze_dry_run_counts_without_essentia(env: tuple[Path, Path, list[str]]) -> None:
-    _config, data_dir, flags = env
-    db = _db(data_dir)
-    db.upsert_track(content_hash="a", filepath="/a.flac")
-    db.close()
-    result = runner.invoke(app, [*flags, "--dry-run", "analyze"])
-    assert result.exit_code == 0
-    assert "would analyze 1" in result.output
-
-
-def test_tag_dry_run(env: tuple[Path, Path, list[str]]) -> None:
-    _config, data_dir, flags = env
-    db = _db(data_dir)
-    tid = db.upsert_track(content_hash="a", filepath="/a.flac")
-    db.set_status(tid, TrackStatus.ANALYZED)
-    db.record_analysis(tid, analyzer_version="1", bpm=128)
-    db.close()
-    result = runner.invoke(app, [*flags, "--dry-run", "tag"])
-    assert result.exit_code == 0
-    assert "would tag 1" in result.output
-
-
-def test_dedup_dry_run(env: tuple[Path, Path, list[str]]) -> None:
+def test_dedup_on_empty_db(env: tuple[Path, Path, list[str]]) -> None:
     _config, _data, flags = env
-    result = runner.invoke(app, [*flags, "--dry-run", "dedup"])
+    result = runner.invoke(app, [*flags, "dedup"])
     assert result.exit_code == 0
     assert "Dedup" in result.output
 
@@ -188,14 +136,6 @@ def test_enqueue_dedup_message(env: tuple[Path, Path, list[str]]) -> None:
     db.close()
     result = runner.invoke(app, [*flags, "enqueue", "four tet - baby"])
     assert "Already have it" in result.output
-
-
-def test_run_dry_run_chains_steps(env: tuple[Path, Path, list[str]]) -> None:
-    _config, _data, flags = env
-    result = runner.invoke(app, [*flags, "--dry-run", "run"])
-    assert result.exit_code == 0
-    assert "run" in result.output.lower()
-    assert "would" in result.output.lower()  # dry-run plans, doesn't act
 
 
 def test_listen_without_token_is_friendly(env: tuple[Path, Path, list[str]]) -> None:

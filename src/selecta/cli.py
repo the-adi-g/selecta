@@ -2,7 +2,7 @@
 """The ``selecta`` command-line interface (PRD §8).
 
 Thin Typer wiring over the module layer. Global flags (``--config``,
-``--data``, ``--dry-run``, ``--verbose``, ``--log-file``) are handled once in
+``--data``, ``--verbose``, ``--log-file``) are handled once in
 the callback and shared via the Typer context; each subcommand loads only what
 it needs from :class:`~selecta.config.AppPaths`.
 """
@@ -49,7 +49,6 @@ _log = logging.getLogger(APP_NAME)
 @dataclass
 class AppContext:
     paths: AppPaths
-    dry_run: bool
     verbose: bool
 
 
@@ -75,9 +74,6 @@ def main(
     data: Annotated[
         Path | None, typer.Option("--data", help="Data directory (db, bin, models, logs).")
     ] = None,
-    dry_run: Annotated[
-        bool, typer.Option("--dry-run", help="Plan only; make no changes.")
-    ] = False,
     verbose: Annotated[bool, typer.Option("--verbose", "-v", help="Debug logging.")] = False,
     log_file: Annotated[
         Path | None, typer.Option("--log-file", help="Also write logs to this file.")
@@ -85,7 +81,7 @@ def main(
 ) -> None:
     """Root callback: resolve paths and configure logging once."""
     _configure_logging(verbose, log_file)
-    ctx.obj = AppContext(paths=resolve_paths(config, data), dry_run=dry_run, verbose=verbose)
+    ctx.obj = AppContext(paths=resolve_paths(config, data), verbose=verbose)
 
 
 # --------------------------------------------------------------------------- #
@@ -232,9 +228,6 @@ def add(
     """Append a playlist URL or loose query to the watchlist."""
     app_ctx = _ctx(ctx)
     entry = WatchlistEntry(source=source, name=name, crate=crate)
-    if app_ctx.dry_run:
-        console.print(f"[cyan]Would add[/cyan] {source} to the watchlist (dry-run).")
-        return
     watchlist = add_watchlist_entry(app_ctx.paths.config_dir, entry)
     console.print(f"[green]Added[/green] {source} ({len(watchlist.entries)} sources watched).")
 
@@ -251,9 +244,6 @@ def enqueue(
     from selecta.agent import build_resolver, resolve_and_enqueue
 
     app_ctx = _ctx(ctx)
-    if app_ctx.dry_run:
-        console.print(f"[cyan]Would queue[/cyan] {source!r} for the next run (dry-run).")
-        return
     settings = _settings(app_ctx)
     secrets = load_secrets(app_ctx.paths.env_file)
     resolver = build_resolver(settings, api_key=secrets.llm_api_key)
@@ -271,7 +261,7 @@ def enqueue(
 @app.command()
 def sync(ctx: typer.Context) -> None:
     """Download missing tracks for each watchlist source via sldl."""
-    from selecta.sync import SLDL_RELEASE, ensure_sldl, render_invocation, run_sync
+    from selecta.sync import SLDL_RELEASE, ensure_sldl, run_sync
 
     app_ctx = _ctx(ctx)
     settings = _settings(app_ctx)
@@ -282,18 +272,6 @@ def sync(ctx: typer.Context) -> None:
         return
 
     download_dir = settings.library.path
-    if app_ctx.dry_run:
-        for entry in watchlist.entries:
-            inv = render_invocation(
-                binary=app_ctx.paths.bin_dir / "sldl",
-                entry=entry,
-                settings=settings,
-                secrets=secrets,
-                output_dir=download_dir,
-                index_path=app_ctx.paths.data_dir / "_index.csv",
-            )
-            console.print(f"[dim]would run:[/dim] {' '.join(inv.argv)}")
-        return
 
     from selecta.library import ingest_tracks
 
@@ -325,9 +303,10 @@ def dedup(ctx: typer.Context) -> None:
 
     app_ctx = _ctx(ctx)
     with _open_db(app_ctx) as db:
-        result = run_dedup(db, dry_run=app_ctx.dry_run)
-    verb = "would remove" if app_ctx.dry_run else "removed"
-    console.print(f"[green]Dedup:[/green] {len(result.kept)} kept, {verb} {len(result.removed)}.")
+        result = run_dedup(db)
+    console.print(
+        f"[green]Dedup:[/green] {len(result.kept)} kept, removed {len(result.removed)}."
+    )
 
 
 @app.command()
@@ -342,9 +321,6 @@ def analyze(ctx: typer.Context) -> None:
         if not pending:
             console.print("Nothing to analyze.")
             return
-        if app_ctx.dry_run:
-            console.print(f"[dim]would analyze {len(pending)} track(s).[/dim]")
-            return
         analyzer = build_analyzer(settings, models_dir=app_ctx.paths.models_dir)
         summary = analyze_tracks(db, analyzer)
     console.print(f"[green]Analyzed:[/green] {summary.analyzed} ok, {summary.failed} failed.")
@@ -358,9 +334,8 @@ def tag(ctx: typer.Context) -> None:
     app_ctx = _ctx(ctx)
     settings = _settings(app_ctx)
     with _open_db(app_ctx) as db:
-        summary = tag_tracks(db, settings, dry_run=app_ctx.dry_run)
-    verb = "would tag" if app_ctx.dry_run else "tagged"
-    console.print(f"[green]Tag:[/green] {verb} {summary.tagged}, {summary.failed} failed.")
+        summary = tag_tracks(db, settings)
+    console.print(f"[green]Tag:[/green] tagged {summary.tagged}, {summary.failed} failed.")
 
 
 @app.command()
@@ -453,12 +428,6 @@ def _poll_and_drain(app_ctx: AppContext) -> None:
     settings = _settings(app_ctx)
     watchlist = load_watchlist(app_ctx.paths.config_dir)
     secrets = load_secrets(app_ctx.paths.env_file)
-
-    if app_ctx.dry_run:
-        with _open_db(app_ctx) as db:
-            pending = len(db.queue_by_status("pending"))
-        console.print(f"[dim]would poll playlists and drain {pending} queued item(s).[/dim]")
-        return
 
     with _open_db(app_ctx) as db:
         spotify_entries = [e for e in watchlist.entries if "spotify" in e.source.lower()]
