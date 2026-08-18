@@ -201,6 +201,7 @@ def init(ctx: typer.Context) -> None:
         say=lambda message: console.print(f"[dim]{message}[/dim]"),
     )
     settings = run_wizard(app_ctx.paths, io)
+    _provision_downloader(app_ctx, settings)
 
     paths = app_ctx.paths
     console.print(
@@ -231,6 +232,9 @@ def doctor(ctx: typer.Context) -> None:
         settings: Settings | None = load_settings(app_ctx.paths.config_dir)
     except ConfigError:
         settings = None  # doctor still runs without a valid config
+
+    # Doctor heals what it can: the downloader is ours to provision.
+    _provision_downloader(app_ctx, settings)
 
     secrets_env = _secrets_env(app_ctx)
     results = run_checks(app_ctx.paths, settings, env=secrets_env)
@@ -264,6 +268,24 @@ def doctor(ctx: typer.Context) -> None:
         f"[green]All required checks passed — you're ready.[/green] "
         f"Try [bold]{APP_NAME} run[/bold]."
     )
+
+
+def _provision_downloader(app_ctx: AppContext, settings: Settings | None) -> None:
+    """Fetch the pinned sockseek binary if it's missing; degrade to a warning."""
+    from selecta.sync import SLDL_RELEASE, SldlError, ensure_sldl, installed_binary_path
+
+    release = (settings.sync.sldl_release if settings else None) or SLDL_RELEASE
+    try:
+        if installed_binary_path(app_ctx.paths.bin_dir, release).exists():
+            return
+        with console.status("Fetching the sockseek downloader…"):
+            ensure_sldl(app_ctx.paths.bin_dir, release=release)
+        console.print("[green]Fetched[/green] the sockseek downloader.")
+    except SldlError as exc:
+        console.print(
+            f"[yellow]Couldn't fetch sockseek now[/yellow] ({exc}); "
+            "it will be retried on the first sync."
+        )
 
 
 def _secrets_env(app_ctx: AppContext) -> dict[str, str]:

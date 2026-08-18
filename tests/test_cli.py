@@ -117,6 +117,44 @@ def test_dedup_on_empty_db(env: tuple[Path, Path, list[str]]) -> None:
     assert "Dedup" in result.output
 
 
+def test_doctor_provisions_downloader(
+    env: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import selecta.sync as sync_mod
+
+    _config, data_dir, flags = env
+    calls: list[Path] = []
+
+    def fake_ensure(bin_dir: Path, *, release: str = "x") -> Path:
+        calls.append(bin_dir)
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        target = bin_dir / f"sockseek-{release}"
+        target.write_bytes(b"BIN")
+        return target
+
+    monkeypatch.setattr(sync_mod, "ensure_sldl", fake_ensure)
+    result = runner.invoke(app, [*flags, "doctor"])
+    assert calls, "doctor should provision the downloader"
+    assert "sockseek" in result.output
+
+
+def test_doctor_download_failure_degrades_to_warning(
+    env: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import selecta.sync as sync_mod
+
+    _config, _data, flags = env
+
+    def fake_ensure(bin_dir: Path, *, release: str = "x") -> Path:
+        raise sync_mod.SldlError("offline")
+
+    monkeypatch.setattr(sync_mod, "ensure_sldl", fake_ensure)
+    result = runner.invoke(app, [*flags, "doctor"])
+    assert "Couldn't fetch sockseek" in result.output
+    # doctor still renders its table and completes.
+    assert "doctor" in result.output
+
+
 def test_run_chains_steps_on_empty_state(env: tuple[Path, Path, list[str]]) -> None:
     # Empty watchlist + empty DB: every step runs, none touches the network.
     _config, _data, flags = env

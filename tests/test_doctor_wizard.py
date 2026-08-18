@@ -118,7 +118,7 @@ def test_wizard_writes_all_three_files(tmp_path: Path) -> None:
         secrets={"Soulseek password": "hunter2"},
         confirms={"Transcode": True, "Spotify": False},
     )
-    settings = run_wizard(paths, io)
+    settings = run_wizard(paths, io, which=lambda _n: "/usr/bin/keyfinder-cli")
 
     assert paths.settings_file.exists()
     assert paths.watchlist_file.exists()
@@ -143,7 +143,7 @@ def test_wizard_secrets_go_only_to_env_and_are_private(tmp_path: Path) -> None:
         secrets={"Soulseek password": "hunter2"},
         confirms={"Spotify": False},
     )
-    run_wizard(paths, io)
+    run_wizard(paths, io, which=lambda _n: "/usr/bin/keyfinder-cli")
 
     # Secret is in .env, NOT in settings.yaml.
     assert "hunter2" not in paths.settings_file.read_text()
@@ -161,6 +161,57 @@ def test_wizard_skips_spotify_when_declined(tmp_path: Path) -> None:
         secrets={},
         confirms={"Spotify": False},
     )
-    run_wizard(paths, io)
+    run_wizard(paths, io, which=lambda _n: "/usr/bin/keyfinder-cli")
     secrets = load_secrets(paths.env_file)
     assert not secrets.spotify_client_id
+
+
+# --------------------------------------------------------------------------- #
+# keyfinder install offer (injected fakes — never touches the host)
+# --------------------------------------------------------------------------- #
+
+
+def test_wizard_offers_keyfinder_install_and_runs_it(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    calls: list[int] = []
+
+    def fake_install() -> bool:
+        calls.append(1)
+        return True
+
+    io = _scripted_io(
+        answers={"Library path": str(tmp_path / "m")},
+        secrets={},
+        confirms={"Spotify": False, "install it now": True},
+    )
+    run_wizard(paths, io, which=lambda _n: None, install_keyfinder=fake_install)
+    assert calls == [1]
+
+
+def test_wizard_respects_declined_keyfinder_install(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    calls: list[int] = []
+    io = _scripted_io(
+        answers={"Library path": str(tmp_path / "m")},
+        secrets={},
+        confirms={"Spotify": False, "install it now": False},
+    )
+    run_wizard(paths, io, which=lambda _n: None, install_keyfinder=lambda: calls.append(1) or True)
+    assert calls == []
+
+
+def test_wizard_skips_offer_when_keyfinder_present(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    io = _scripted_io(
+        answers={"Library path": str(tmp_path / "m")},
+        secrets={},
+        confirms={"Spotify": False},
+    )
+    # confirm() would raise on an unexpected keyfinder prompt via fallthrough
+    # default True -> installer; passing install_keyfinder that fails the test.
+    def unexpected() -> bool:
+        raise AssertionError("installer must not be offered when the binary exists")
+
+    run_wizard(
+        paths, io, which=lambda _n: "/usr/bin/keyfinder-cli", install_keyfinder=unexpected
+    )

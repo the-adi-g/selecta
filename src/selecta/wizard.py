@@ -15,6 +15,8 @@ later without reading the docs.
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -42,10 +44,18 @@ class WizardIO:
         self.say = say or (lambda _message: None)
 
 
-def run_wizard(paths: AppPaths, io: WizardIO) -> Settings:
+def run_wizard(
+    paths: AppPaths,
+    io: WizardIO,
+    *,
+    which: Callable[[str], str | None] = shutil.which,
+    install_keyfinder: Callable[[], bool] | None = None,
+) -> Settings:
     """Drive the interactive setup and write all three config files.
 
-    Returns the validated :class:`Settings` that were written.
+    Returns the validated :class:`Settings` that were written. ``which`` and
+    ``install_keyfinder`` are injectable so tests never probe or mutate the
+    host system.
     """
     paths.config_dir.mkdir(parents=True, exist_ok=True)
 
@@ -63,6 +73,16 @@ def run_wizard(paths: AppPaths, io: WizardIO) -> Settings:
     io.say("\n2/3  Analysis — what to compute for each track.")
     preferred_format = io.ask("Preferred format (flac/mp3)", "flac")
     key_backend = io.ask("Key backend (keyfinder = best; essentia = no extra install)", "keyfinder")
+    if key_backend == "keyfinder" and which("keyfinder-cli") is None:
+        installer = install_keyfinder or _run_install_script
+        if io.confirm("keyfinder-cli isn't installed — install it now?", True):
+            if not installer():
+                io.say(
+                    "Install failed — key detection will fall back to Essentia until\n"
+                    "scripts/install-keyfinder.sh succeeds."
+                )
+        else:
+            io.say("OK — key detection falls back to Essentia until keyfinder-cli is installed.")
     schedule_mode = io.ask("Run mode (manual = you run it; timer = scheduled)", "manual")
 
     settings = Settings.model_validate(
@@ -101,6 +121,20 @@ def run_wizard(paths: AppPaths, io: WizardIO) -> Settings:
         },
     )
     return settings
+
+
+def _run_install_script() -> bool:
+    """Run scripts/install-keyfinder.sh if we're in a checkout; False otherwise."""
+    for parent in Path(__file__).resolve().parents:
+        script = parent / "scripts" / "install-keyfinder.sh"
+        if script.exists():
+            completed = subprocess.run(["bash", str(script)], check=False)  # noqa: S603
+            return completed.returncode == 0
+    print(
+        "Not running from a checkout — build keyfinder-cli from "
+        "https://github.com/EvanPurkhiser/keyfinder-cli (see scripts/install-keyfinder.sh)."
+    )
+    return False
 
 
 def _write_settings(path: Path, s: Settings) -> None:
