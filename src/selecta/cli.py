@@ -235,25 +235,16 @@ def add(
 @app.command()
 def enqueue(
     ctx: typer.Context,
-    source: Annotated[str, typer.Argument(help="Spotify URL, 'artist - title', or a query.")],
-    from_channel: Annotated[
-        str, typer.Option("--from", help="Channel: cli | telegram.")
-    ] = "cli",
+    source: Annotated[str, typer.Argument(help="Spotify URL or 'artist - title' query.")],
 ) -> None:
-    """Add a single track request to the ingestion queue (v0.2)."""
-    from selecta.agent import build_resolver, resolve_and_enqueue
+    """Queue one track; it downloads on the next run."""
+    from selecta.ingest import enqueue as enqueue_request
 
     app_ctx = _ctx(ctx)
-    settings = _settings(app_ctx)
-    secrets = load_secrets(app_ctx.paths.env_file)
-    resolver = build_resolver(settings, api_key=secrets.llm_api_key)
     with _open_db(app_ctx) as db:
-        result, resolved = resolve_and_enqueue(db, source, resolver=resolver, channel=from_channel)
+        result = enqueue_request(db, source)
     if result.outcome == "duplicate":
         console.print(f"[yellow]Already have it[/yellow] — skipped the search for {source!r}.")
-    elif resolved is not None and resolved.title:
-        who = f"{resolved.artist} - {resolved.title}" if resolved.artist else resolved.title
-        console.print(f"[green]Queued[/green] (read as: {who}). Downloads on the next run.")
     else:
         console.print(f"[green]Queued[/green] {source!r}. It'll download on the next run.")
 

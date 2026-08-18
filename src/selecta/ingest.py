@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """On-the-go ingestion: queue, multi-playlist polling, drain (v0.2, PRD §15).
 
-Two pull-based channels (watched Spotify playlists + the Telegram listener) feed
-one shared :data:`queue`, with **pre-search deduplication** as the third dedup
+Watched Spotify playlists and one-off ``enqueue`` requests feed one shared
+:data:`queue`, with **pre-search deduplication** as the third dedup
 point (after content-hash and prefer-lossless): before spending a Soulseek
 search, a candidate is matched against existing tracks *and* active queue rows.
 
@@ -19,7 +19,13 @@ from pathlib import Path
 from selecta.config import Secrets, Settings, WatchlistEntry
 from selecta.db import Database, QueueStatus, SourceChannel
 from selecta.library import normalize_track_key
-from selecta.spotify import PlaylistReader, SpotifyTrack, is_spotify_url, read_playlist_tracks
+from selecta.spotify import (
+    PlaylistReader,
+    SpotifyTrack,
+    is_spotify_ref,
+    is_spotify_url,
+    read_playlist_tracks,
+)
 from selecta.sync import _default_runner, download_source
 
 __all__ = [
@@ -66,6 +72,8 @@ def enqueue(
     track or an active queue row, no search is queued — and if it matched an
     existing track and ``playlist_id`` is given, membership is recorded.
     """
+    if spotify_uri is None and is_spotify_ref(raw_input):
+        spotify_uri = raw_input
     if resolved_artist is None and resolved_title is None:
         resolved_artist, resolved_title = parse_artist_title(raw_input)
 

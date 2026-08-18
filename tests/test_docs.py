@@ -43,7 +43,6 @@ def test_analysis_doc_documents_energy_formula() -> None:
     assert "loudness_db + 60" in text  # the documented normalization
 
 
-def test_ingestion_doc_covers_v02_and_generic_llm() -> None:
+def test_ingestion_doc_covers_queue() -> None:
     text = (ROOT / "docs" / "ingestion.md").read_text()
-    for needle in ("queue", "OpenAI-compatible", "Ollama"):
-        assert needle in text, needle
+    assert "queue" in text

@@ -30,30 +30,3 @@ membership rows.
 Every Spotify playlist in `watchlist.yaml` is polled on each `run`; new tracks
 are enqueued, dups add membership. Needs `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET`
 in `.env` and the `selecta[spotify]` extra. Spotify is read for **listings only**.
-
-## Optional LLM agent (any provider)
-
-When `agent.enabled: true`, messy/ambiguous requests ("that bicep tune from the
-boiler room set") are resolved to `artist / title` by an LLM before queuing. It's
-**provider-neutral** — it speaks the OpenAI-compatible `/chat/completions` format,
-so point `agent.base_url` at any provider or local runtime:
-
-| Provider | `base_url` |
-|---|---|
-| OpenAI | `https://api.openai.com/v1` |
-| OpenRouter | `https://openrouter.ai/api/v1` |
-| Groq | `https://api.groq.com/openai/v1` |
-| Ollama (local) | `http://localhost:11434/v1` (no key needed) |
-| LM Studio (local) | `http://localhost:1234/v1` |
-
-```yaml
-agent:
-  enabled: true
-  base_url: http://localhost:11434/v1
-  model: llama3.1
-```
-
-Set `LLM_API_KEY` in `.env` if your provider needs one (leave blank for local
-runtimes). The agent is **optional**: links and `artist - title` always parse
-deterministically, so everything works with it off — it only adds fuzzy
-resolution for genuinely ambiguous input.
