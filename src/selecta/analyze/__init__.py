@@ -17,6 +17,8 @@ This module also owns the two deterministic, backend-independent pieces:
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
@@ -26,10 +28,13 @@ from selecta.db import Database, TrackStatus
 if TYPE_CHECKING:
     from selecta.config import Settings
 
+_log = logging.getLogger(__name__)
+
 __all__ = [
     "AnalysisResult",
     "Analyzer",
     "AnalyzeSummary",
+    "FallbackKeyProvider",
     "HighLevel",
     "HighLevelProvider",
     "KeyProvider",
@@ -244,12 +249,48 @@ class Analyzer:
 # --------------------------------------------------------------------------- #
 
 
+class FallbackKeyProvider:
+    """A :class:`KeyProvider` that tries a primary backend, then a fallback.
+
+    The fallback is built lazily (and memoized) so its heavy import only
+    happens if the primary actually fails; the first failure is logged once.
+    """
+
+    def __init__(self, primary: KeyProvider, fallback_factory: Callable[[], KeyProvider]) -> None:
+        self._primary = primary
+        self._fallback_factory = fallback_factory
+        self._fallback: KeyProvider | None = None
+        self._warned = False
+
+    def key(self, path: Path) -> KeyResult:
+        from selecta.analyze.keyfinder_backend import KeyfinderError
+
+        try:
+            return self._primary.key(path)
+        except KeyfinderError as exc:
+            if not self._warned:
+                _log.warning(
+                    "keyfinder-cli failed (%s); falling back to Essentia key detection", exc
+                )
+                self._warned = True
+            if self._fallback is None:
+                self._fallback = self._fallback_factory()
+            return self._fallback.key(path)
+
+
+def _essentia_key_factory() -> KeyProvider:
+    from selecta.analyze.essentia_backend import EssentiaKey
+
+    return EssentiaKey()
+
+
 def build_analyzer(settings: Settings, *, models_dir: Path) -> Analyzer:
     """Compose the default analyzer from config (PRD §4.2 default composition).
 
     Backend classes are imported lazily so this returns without importing
     Essentia when a feature is disabled; the heavy import only happens when the
-    corresponding provider actually runs.
+    corresponding provider actually runs. A missing keyfinder-cli never sinks
+    the run: key detection falls back to Essentia.
     """
     a = settings.analysis
     tempo: TempoProvider | None = None
@@ -264,11 +305,16 @@ def build_analyzer(settings: Settings, *, models_dir: Path) -> Analyzer:
         if a.key_backend == "keyfinder":
             from selecta.analyze.keyfinder_backend import KeyfinderCliKey
 
-            key = KeyfinderCliKey()
+            keyfinder = KeyfinderCliKey()
+            if keyfinder.available():
+                key = FallbackKeyProvider(keyfinder, _essentia_key_factory)
+            else:
+                _log.warning(
+                    "keyfinder-cli not found; using the Essentia key backend for this run"
+                )
+                key = _essentia_key_factory()
         else:
-            from selecta.analyze.essentia_backend import EssentiaKey
-
-            key = EssentiaKey()
+            key = _essentia_key_factory()
     if a.genre or a.mood or a.energy:
         from selecta.analyze.essentia_backend import EssentiaModels
 

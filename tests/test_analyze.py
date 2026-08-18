@@ -13,9 +13,11 @@ import pytest
 
 from selecta.analyze import (
     Analyzer,
+    FallbackKeyProvider,
     HighLevel,
     KeyResult,
     analyze_tracks,
+    build_analyzer,
     camelot_for_key,
     compute_energy,
 )
@@ -130,6 +132,69 @@ class _StubHigh:
 
 def _stub_analyzer(version: str = "1") -> Analyzer:
     return Analyzer(version=version, tempo=_StubTempo(), key=_StubKey(), high_level=_StubHigh())
+
+
+class _FailingKey:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def key(self, path: Path) -> KeyResult:
+        self.calls += 1
+        raise KeyfinderError("keyfinder-cli exploded")
+
+
+def test_fallback_key_provider_on_error(caplog: pytest.LogCaptureFixture) -> None:
+    primary = _FailingKey()
+    factory_calls: list[int] = []
+
+    def factory() -> _StubKey:
+        factory_calls.append(1)
+        return _StubKey()
+
+    provider = FallbackKeyProvider(primary, factory)
+    with caplog.at_level("WARNING"):
+        first = provider.key(Path("/x.flac"))
+        second = provider.key(Path("/y.flac"))
+    assert first.camelot == "8A" and second.camelot == "8A"
+    assert primary.calls == 2  # primary consulted each time
+    assert factory_calls == [1]  # fallback built once, memoized
+    warnings = [r for r in caplog.records if "falling back" in r.message]
+    assert len(warnings) == 1  # warned once, not per track
+
+
+def test_build_analyzer_falls_back_when_keyfinder_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from selecta.config import Settings
+
+    monkeypatch.setattr("shutil.which", lambda _name: None)  # keyfinder-cli absent
+    monkeypatch.setattr("selecta.analyze._essentia_key_factory", lambda: _StubKey())
+    settings = Settings.model_validate(
+        {
+            "library": {"path": str(tmp_path)},
+            "analysis": {"bpm": False, "genre": False, "mood": False, "energy": False},
+        }
+    )
+    with caplog.at_level("WARNING"):
+        analyzer = build_analyzer(settings, models_dir=tmp_path)
+    assert isinstance(analyzer.key, _StubKey)  # straight to Essentia, no wrapper
+    assert any("keyfinder-cli not found" in r.message for r in caplog.records)
+
+
+def test_build_analyzer_wraps_available_keyfinder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from selecta.config import Settings
+
+    monkeypatch.setattr("shutil.which", lambda _name: "/usr/bin/keyfinder-cli")
+    settings = Settings.model_validate(
+        {
+            "library": {"path": str(tmp_path)},
+            "analysis": {"bpm": False, "genre": False, "mood": False, "energy": False},
+        }
+    )
+    analyzer = build_analyzer(settings, models_dir=tmp_path)
+    assert isinstance(analyzer.key, FallbackKeyProvider)
 
 
 def test_analyzer_composes_all_fields() -> None:
