@@ -223,6 +223,30 @@ def test_render_invocation_credentials_never_in_argv(tmp_path: Path) -> None:
     assert "username = dj" in inv.config_text and "password = hunter2" in inv.config_text
 
 
+def test_render_invocation_spotify_creds_ride_in_config(tmp_path: Path) -> None:
+    secrets = Secrets(
+        slsk_user="dj",
+        slsk_pass="hunter2",
+        spotify_client_id="cid",
+        spotify_client_secret="csec",
+        spotify_refresh_token="rtok",
+    )
+    inv = render_invocation(
+        binary=Path("/bin/sockseek"),
+        entry=WatchlistEntry(source="https://open.spotify.com/playlist/p"),
+        settings=_settings(tmp_path),
+        secrets=secrets,
+        output_dir=tmp_path,
+        index_path=tmp_path / "i.csv",
+    )
+    for secret in ("cid", "csec", "rtok"):
+        assert secret not in inv.argv  # never argv
+    assert inv.config_text is not None
+    assert "spotify-id = cid" in inv.config_text
+    assert "spotify-secret = csec" in inv.config_text
+    assert "spotify-refresh = rtok" in inv.config_text
+
+
 def test_render_invocation_no_config_without_credentials(tmp_path: Path) -> None:
     inv = render_invocation(
         binary=Path("/bin/sldl"),

@@ -168,6 +168,9 @@ class Secrets(BaseSettings):
     slsk_pass: str | None = None
     spotify_client_id: str | None = None
     spotify_client_secret: str | None = None
+    # One-time browser OAuth via sockseek prints this; it makes playlist reads
+    # non-interactive afterwards (Spotify requires user auth for playlists now).
+    spotify_refresh_token: str | None = None
 
 
 # --- Filesystem locations — all derived from APP_NAME -------------------

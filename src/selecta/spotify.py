@@ -68,16 +68,24 @@ def read_playlist_tracks(url: str, secrets: Secrets) -> list[SpotifyTrack]:  # p
         )
     )
     tracks: list[SpotifyTrack] = []
-    results = client.playlist_items(url, additional_types=("track",))
-    while results is not None:
-        for item in results.get("items", []):
-            track = item.get("track") or {}
-            artists = track.get("artists") or []
-            name = track.get("name")
-            if not name or not artists:
-                continue
-            tracks.append(
-                SpotifyTrack(artist=artists[0].get("name", ""), title=name, uri=track.get("uri"))
-            )
-        results = client.next(results) if results.get("next") else None
+    try:
+        results = client.playlist_items(url, additional_types=("track",))
+        while results is not None:
+            for item in results.get("items", []):
+                track = item.get("track") or {}
+                artists = track.get("artists") or []
+                name = track.get("name")
+                if not name or not artists:
+                    continue
+                tracks.append(
+                    SpotifyTrack(
+                        artist=artists[0].get("name", ""), title=name, uri=track.get("uri")
+                    )
+                )
+            results = client.next(results) if results.get("next") else None
+    except Exception as exc:
+        # Spotify now requires user auth for playlist reads on newer dev-mode
+        # apps; polling is best-effort (sockseek expands playlists itself), so
+        # any API failure must degrade to a skip, never a crash.
+        raise SpotifyError(f"Spotify API error for {url}: {exc}") from exc
     return tracks

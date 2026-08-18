@@ -247,12 +247,23 @@ class Invocation:
 
 
 def _render_config(secrets: Secrets) -> str | None:
-    """Render the sockseek credential config file, or ``None`` if no creds."""
+    """Render the sockseek credential config file, or ``None`` if no creds.
+
+    Spotify credentials are included so sockseek can expand playlist inputs;
+    the refresh token (from a one-time browser login) keeps that
+    non-interactive — Spotify requires user auth for playlist reads now.
+    """
     lines: list[str] = []
     if secrets.slsk_user:
         lines.append(f"{_CONFIG_KEY_USER} = {secrets.slsk_user}")
     if secrets.slsk_pass:
         lines.append(f"{_CONFIG_KEY_PASS} = {secrets.slsk_pass}")
+    if secrets.spotify_client_id:
+        lines.append(f"spotify-id = {secrets.spotify_client_id}")
+    if secrets.spotify_client_secret:
+        lines.append(f"spotify-secret = {secrets.spotify_client_secret}")
+    if secrets.spotify_refresh_token:
+        lines.append(f"spotify-refresh = {secrets.spotify_refresh_token}")
     return "\n".join(lines) + "\n" if lines else None
 
 
