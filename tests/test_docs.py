@@ -45,5 +45,5 @@ def test_analysis_doc_documents_energy_formula() -> None:
 
 def test_ingestion_doc_covers_v02_and_generic_llm() -> None:
     text = (ROOT / "docs" / "ingestion.md").read_text()
-    for needle in ("queue", "Telegram", "OpenAI-compatible", "Ollama"):
+    for needle in ("queue", "OpenAI-compatible", "Ollama"):
         assert needle in text, needle

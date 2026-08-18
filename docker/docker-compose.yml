@@ -33,15 +33,3 @@ services:
     command: ["run"]
     restart: "no"
 
-  # v0.2 on-the-go ingestion — the always-on Telegram listener (PRD §15.4).
-  # Uncomment to run it: docker compose up -d selecta-listen
-  # selecta-listen:
-  #   image: selecta:latest
-  #   platform: linux/amd64
-  #   env_file:
-  #     - .env
-  #   volumes:
-  #     - ./config:/config
-  #     - ./data:/data
-  #   command: ["listen"]
-  #   restart: unless-stopped

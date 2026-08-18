@@ -31,16 +31,6 @@ Every Spotify playlist in `watchlist.yaml` is polled on each `run`; new tracks
 are enqueued, dups add membership. Needs `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET`
 in `.env` and the `selecta[spotify]` extra. Spotify is read for **listings only**.
 
-## Channel B — Telegram bot
-
-A long-running listener (`selecta listen`) uses Telegram's `getUpdates`
-long-poll — **outbound only, no inbound ports**. Send it a Spotify link, an
-`artist - title`, or a forwarded share; it enqueues and replies with status.
-
-- Set `TELEGRAM_BOT_TOKEN` (from @BotFather) and `TELEGRAM_ALLOWED_CHAT_IDS`
-  (a comma-separated **allowlist** — the bot ignores everyone else) in `.env`.
-- Run it as its own service: [`deploy/selecta-listen.service`](../deploy/selecta-listen.service).
-
 ## Optional LLM agent (any provider)
 
 When `agent.enabled: true`, messy/ambiguous requests ("that bicep tune from the

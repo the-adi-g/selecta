@@ -136,13 +136,6 @@ if [ "$WRITE_ENV" = "1" ]; then
     SPOTIFY_SECRET="$(ask_secret "Spotify Client Secret")"
   fi
 
-  say ""
-  info "Telegram is optional (on-the-go ingestion, v0.2). Leave blank to skip."
-  TELEGRAM_TOKEN=""; TELEGRAM_CHATS=""
-  if confirm "Set up the Telegram bot now?"; then
-    TELEGRAM_TOKEN="$(ask "Telegram bot token")"
-    TELEGRAM_CHATS="$(ask "Allowed chat IDs (comma-separated)")"
-  fi
 
   mkdir -p "$DOCKER_DIR"
   umask 077
@@ -152,8 +145,6 @@ SLSK_USER=$SLSK_USER
 SLSK_PASS=$SLSK_PASS
 SPOTIFY_CLIENT_ID=$SPOTIFY_ID
 SPOTIFY_CLIENT_SECRET=$SPOTIFY_SECRET
-TELEGRAM_BOT_TOKEN=$TELEGRAM_TOKEN
-TELEGRAM_ALLOWED_CHAT_IDS=$TELEGRAM_CHATS
 EOF
   chmod 600 "$ENV_FILE"
   ok "Wrote $ENV_FILE (0600)."

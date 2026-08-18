@@ -218,9 +218,6 @@ class Secrets(BaseSettings):
     slsk_pass: str | None = None
     spotify_client_id: str | None = None
     spotify_client_secret: str | None = None
-    # v0.2 on-the-go ingestion (PRD §15.6) — declared now so .env.example is complete.
-    telegram_bot_token: str | None = None
-    telegram_allowed_chat_ids: str | None = None
     # Optional LLM agent (PRD §15.5); only used when settings.agent.enabled.
     # Generic key for any OpenAI-compatible provider (blank for keyless local LLMs).
     llm_api_key: str | None = None
