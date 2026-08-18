@@ -42,8 +42,15 @@ def _db(data_dir: Path) -> Database:
 def test_help_lists_commands() -> None:
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
-    for cmd in ("sync", "analyze", "tag", "dedup", "status", "run", "add"):
+    for cmd in ("sync", "analyze", "tag", "dedup", "status", "run", "add", "guide"):
         assert cmd in result.output
+
+
+def test_guide_needs_no_config() -> None:
+    result = runner.invoke(app, ["guide"])
+    assert result.exit_code == 0
+    for needle in ("init", "rekordbox", "enqueue", "extra_args"):
+        assert needle in result.output
 
 
 def test_add_writes_watchlist(env: tuple[Path, Path, list[str]]) -> None:

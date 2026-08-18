@@ -37,9 +37,10 @@ from selecta.db import Database, TrackStatus
 app = typer.Typer(
     name=APP_NAME,
     help=(
-        f"{APP_NAME} — automate a DJ music pipeline: Spotify/queries → Soulseek "
+        f"{APP_NAME} — automate a DJ music pipeline: Spotify playlists → Soulseek "
         "download → dedup → analyze (BPM/key/energy/genre/mood) → tag for rekordbox.\n\n"
-        f"First time? Run '{APP_NAME} init', then '{APP_NAME} doctor', then '{APP_NAME} run'."
+        f"New here? Run '{APP_NAME} guide' for a walkthrough, "
+        f"or jump in with '{APP_NAME} init'."
     ),
     no_args_is_help=True,
     add_completion=False,
@@ -127,6 +128,62 @@ def _open_db(app_ctx: AppContext) -> Database:
 def version() -> None:
     """Print the installed version."""
     typer.echo(f"{APP_NAME} {__version__}")
+
+
+@app.command()
+def guide() -> None:
+    """A hands-on walkthrough: setup, adding music, running, rekordbox import."""
+    from rich.markdown import Markdown
+
+    console.print(
+        Markdown(
+            f"""
+# {APP_NAME} — how it works
+
+**Pipeline:** watch Spotify playlists → download from Soulseek (sockseek) →
+dedup → analyze (BPM, key/Camelot, energy, genre, mood) → write tags →
+import into rekordbox (manual, by design).
+
+## 1. First-time setup
+
+- `{APP_NAME} init` — interactive: library path, formats, credentials.
+  Also fetches the sockseek downloader.
+- `{APP_NAME} doctor` — checks every dependency and tells you how to fix
+  what's missing.
+- Or Docker: `./setup.sh` in the repo does all of it in a container.
+
+## 2. Add music
+
+- `{APP_NAME} add <spotify playlist url>` — watch a playlist. Every `run`
+  re-polls it and fetches what's new.
+- `{APP_NAME} enqueue "Artist - Title"` (or a Spotify track link) — queue a
+  single track for the next run.
+
+## 3. Run
+
+- `{APP_NAME} run` — does everything: sync watched playlists, drain the
+  queue, dedup (keeps the best copy), analyze, tag.
+- `{APP_NAME} status` — where things stand; safe to re-run everything, work
+  already done is skipped.
+- Files land in your configured library path, named
+  `{{artist}} - {{title}}` by default (see `settings.yaml`).
+
+## 4. Into rekordbox
+
+Analysis is written into the files' tags (key in KEY/initialkey, BPM,
+energy + mood in comments/grouping). In rekordbox: import the library
+folder, and turn OFF rekordbox's own key analysis so your tags win.
+See `docs/analysis.md`.
+
+## When something breaks
+
+- `{APP_NAME} doctor` first; `docs/troubleshooting.md` second.
+- Need a sockseek option we don't expose? Add it to `sync.extra_args` in
+  `settings.yaml` (e.g. `--fast-search`, `--desperate`) — it is passed
+  through to every download.
+"""
+        )
+    )
 
 
 @app.command()
