@@ -21,6 +21,6 @@ test:
 test-all:
     pytest
 
-# Run the CLI, e.g. `just run status` or `just run -- --dry-run run`.
+# Run the CLI, e.g. `just run status` or `just run -- -v run`.
 run *ARGS:
     selecta {{ARGS}}

@@ -7,7 +7,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "selecta"
-version = "0.1.0"
+version = "0.3.0"
 description = "Automate a DJ's Spotify → Soulseek → analyze → tag music pipeline for rekordbox."
 readme = "README.md"
 requires-python = ">=3.11"
