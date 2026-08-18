@@ -117,10 +117,12 @@ def read_playlist_tracks(url: str, secrets: Secrets) -> list[SpotifyTrack]:  # p
         )
     tracks: list[SpotifyTrack] = []
     try:
-        results = client.playlist_items(url, additional_types=("track",))
+        results = client.playlist_items(url)
         while results is not None:
             for item in results.get("items", []):
-                track = item.get("track") or {}
+                # The 2026 API nests the track under "item"; older responses
+                # (and cached fixtures) use "track". Accept both.
+                track = item.get("track") or item.get("item") or {}
                 artists = track.get("artists") or []
                 name = track.get("name")
                 if not name or not artists:
