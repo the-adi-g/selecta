@@ -93,9 +93,9 @@ def test_malformed_yaml_is_clear_error(tmp_path: Path) -> None:
 
 def test_watchlist_loads_entries(config_dir: Path) -> None:
     wl = load_watchlist(config_dir)
-    assert len(wl.entries) == 2
-    assert wl.entries[0].crate == "inbox"
-    assert wl.entries[1].overrides == {"preferred_format": "flac"}
+    assert len(wl.entries) == 1
+    assert wl.entries[0].name == "Inbox"
+    assert wl.entries[0].overrides == {"preferred_format": "flac"}
 
 
 def test_watchlist_empty_when_absent(tmp_path: Path) -> None:

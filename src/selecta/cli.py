@@ -221,15 +221,34 @@ def _secrets_env(app_ctx: AppContext) -> dict[str, str]:
 @app.command()
 def add(
     ctx: typer.Context,
-    source: Annotated[str, typer.Argument(help="Spotify playlist URL or 'artist - title' query.")],
-    crate: Annotated[str | None, typer.Option(help="rekordbox crate/grouping name.")] = None,
-    name: Annotated[str | None, typer.Option(help="Friendly name for the source.")] = None,
+    source: Annotated[str, typer.Argument(help="Spotify playlist URL to watch.")],
+    name: Annotated[
+        str | None, typer.Option(help="Friendly name (shows up in Grouping tags).")
+    ] = None,
 ) -> None:
-    """Append a playlist URL or loose query to the watchlist."""
+    """Watch a Spotify playlist: it is re-polled and downloaded on every run."""
+    from rich.panel import Panel
+
+    from selecta.spotify import is_spotify_url
+
     app_ctx = _ctx(ctx)
-    entry = WatchlistEntry(source=source, name=name, crate=crate)
+    if not is_spotify_url(source):
+        console.print(
+            f"[red]Not a Spotify playlist URL.[/red] The watchlist holds playlists that are\n"
+            f"re-polled every run. For a single track or an 'artist - title' search, use:\n"
+            f"  [bold]{APP_NAME} enqueue \"{source}\"[/bold]"
+        )
+        raise typer.Exit(code=2)
+    entry = WatchlistEntry(source=source, name=name)
     watchlist = add_watchlist_entry(app_ctx.paths.config_dir, entry)
-    console.print(f"[green]Added[/green] {source} ({len(watchlist.entries)} sources watched).")
+    console.print(
+        Panel.fit(
+            f"[green]Added[/green] {source}\n"
+            f"Watching {len(watchlist.entries)} playlist(s).\n\n"
+            f"Next: [bold]{APP_NAME} run[/bold] to download, analyze, and tag.",
+            title=f"{APP_NAME} add",
+        )
+    )
 
 
 @app.command()

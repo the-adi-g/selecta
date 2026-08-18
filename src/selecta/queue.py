@@ -122,7 +122,7 @@ def poll_playlists(
 
     Non-Spotify watchlist entries are left for ``sync``; each Spotify track that
     isn't already present is enqueued, with playlist membership recorded for
-    duplicates so crates stay reconstructable.
+    duplicates so playlist membership stays reconstructable.
     """
     summary = PollSummary()
     for entry in entries:

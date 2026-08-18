@@ -167,7 +167,6 @@ class WatchlistEntry(_Strict):
 
     source: str = Field(..., description="Spotify playlist URL or a loose 'artist - title' query.")
     name: str | None = None
-    crate: str | None = Field(None, description="Optional rekordbox crate/grouping name.")
     overrides: dict[str, Any] = Field(
         default_factory=dict,
         description="Per-source overrides (e.g. preferred_format) merged over sync settings.",

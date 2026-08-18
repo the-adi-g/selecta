@@ -216,22 +216,22 @@ if [ ! -f "$WATCHLIST_FILE" ]; then
   printf '# Sources selecta fetches each run. Add more with `selecta add`.\nentries: []\n' > "$WATCHLIST_FILE"
 fi
 
-if confirm "Add a Spotify playlist URL or an 'artist - title' query now?"; then
-  SOURCE="$(ask "Playlist URL or query")"
+if confirm "Add a Spotify playlist URL now?"; then
+  SOURCE="$(ask "Playlist URL")"
   if [ -n "$SOURCE" ]; then
-    CRATE="$(ask "Crate/grouping name (optional)" "")"
+    PLAYLIST_NAME="$(ask "Friendly name (optional)" "")"
     {
       # If the file is still the empty stub, replace it; otherwise append.
       if grep -qE '^entries:\s*\[\]\s*$' "$WATCHLIST_FILE"; then
-        printf '# Sources selecta fetches each run. Add more with `selecta add`.\nentries:\n' > "$WATCHLIST_FILE"
+        printf '# Spotify playlists selecta fetches each run. Add more with `selecta add`.\nentries:\n' > "$WATCHLIST_FILE"
       fi
       printf '  - source: "%s"\n' "$SOURCE" >> "$WATCHLIST_FILE"
-      [ -n "$CRATE" ] && printf '    crate: "%s"\n' "$CRATE" >> "$WATCHLIST_FILE"
+      [ -n "$PLAYLIST_NAME" ] && printf '    name: "%s"\n' "$PLAYLIST_NAME" >> "$WATCHLIST_FILE"
     }
     ok "Added to watchlist: $SOURCE"
   fi
 else
-  info "No source added yet — you can run: $BOLD${COMPOSE[*]} run --rm selecta add \"<url|query>\"$RESET"
+  info "No playlist added yet — you can run: $BOLD${COMPOSE[*]} run --rm selecta add \"<playlist url>\"$RESET"
 fi
 
 # --------------------------------------------------------------------------- #

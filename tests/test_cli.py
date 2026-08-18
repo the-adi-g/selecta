@@ -48,18 +48,28 @@ def test_help_lists_commands() -> None:
 
 def test_add_writes_watchlist(env: tuple[Path, Path, list[str]]) -> None:
     config_dir, _data, flags = env
-    result = runner.invoke(app, [*flags, "add", "spotify://p1", "--crate", "inbox"])
+    result = runner.invoke(
+        app, [*flags, "add", "https://open.spotify.com/playlist/p1", "--name", "Inbox"]
+    )
     assert result.exit_code == 0
     assert "Added" in result.output
     text = (config_dir / "watchlist.yaml").read_text()
-    assert "spotify://p1" in text and "inbox" in text
+    assert "https://open.spotify.com/playlist/p1" in text and "Inbox" in text
 
 
 def test_add_is_idempotent(env: tuple[Path, Path, list[str]]) -> None:
     _config, _data, flags = env
-    runner.invoke(app, [*flags, "add", "spotify://p1"])
-    result = runner.invoke(app, [*flags, "add", "spotify://p1"])
-    assert "1 sources watched" in result.output  # not duplicated
+    runner.invoke(app, [*flags, "add", "https://open.spotify.com/playlist/p1"])
+    result = runner.invoke(app, [*flags, "add", "https://open.spotify.com/playlist/p1"])
+    assert "1 playlist(s)" in result.output  # not duplicated
+
+
+def test_add_rejects_non_playlist(env: tuple[Path, Path, list[str]]) -> None:
+    config_dir, _data, flags = env
+    result = runner.invoke(app, [*flags, "add", "Bicep - Glue"])
+    assert result.exit_code == 2
+    assert "enqueue" in result.output
+    assert not (config_dir / "watchlist.yaml").exists()
 
 
 def test_status_on_empty_db(env: tuple[Path, Path, list[str]]) -> None:
