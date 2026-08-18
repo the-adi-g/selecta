@@ -367,6 +367,10 @@ class IndexEntry:
 # String forms are kept for tolerance of older/foreign index files.
 _SUCCESS_STATES = {"1", "3", "downloaded", "completed", "succeeded", "success", "done", "true"}
 
+# States that are explicit failures (2 Failed, 4 NotFoundLastTime). Everything
+# else that isn't a success (e.g. 0 Pending) is simply not counted.
+_FAILURE_STATES = {"2", "4", "failed", "notfound", "not_found", "error"}
+
 # tracktype values whose filepath is an album folder (1 Album, 3 AlbumAggregate).
 _ALBUM_TRACKTYPES = {"1", "3"}
 
@@ -601,11 +605,13 @@ def download_source(
 
     for item in parse_index(index_path.read_text(encoding="utf-8")):
         if not item.succeeded:
-            failed += 1
+            if item.state.lower() in _FAILURE_STATES:
+                failed += 1
             continue
         path = _resolve_index_path(item.filepath, index_path=index_path, output_dir=output_dir)
         if path is None:
-            failed += 1
+            # A Done row whose file is gone is history: ingest already moved it
+            # into the library on an earlier run. Nothing to do, nothing failed.
             continue
         # Album rows point at a folder — ingest every audio file inside it.
         files = (
@@ -614,7 +620,6 @@ def download_source(
             else [path]
         )
         if not files:
-            failed += 1
             continue
         for file in files:
             track_id = db.upsert_track(
