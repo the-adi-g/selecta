@@ -177,7 +177,19 @@ def _write_empty_watchlist(path: Path) -> None:
 
 
 def _write_env(path: Path, values: dict[str, str]) -> None:
+    """Merge secrets into .env: keep keys the wizard doesn't manage (e.g.
+    SPOTIFY_REFRESH_TOKEN), and never clobber an existing value with a blank
+    answer."""
+    existing: dict[str, str] = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                key, _, value = line.partition("=")
+                existing[key.strip()] = value
+    for key, value in values.items():
+        if value or key not in existing:
+            existing[key] = value
     header = "# selecta secrets — never commit. Never pass these as CLI flags.\n"
-    body = "\n".join(f"{key}={value}" for key, value in values.items())
+    body = "\n".join(f"{key}={value}" for key, value in existing.items())
     path.write_text(header + body + "\n", encoding="utf-8")
     os.chmod(path, 0o600)  # secrets must not be world-readable

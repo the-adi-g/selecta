@@ -171,6 +171,25 @@ def test_wizard_skips_spotify_when_declined(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- #
 
 
+def test_wizard_env_merge_preserves_unmanaged_keys(tmp_path: Path) -> None:
+    paths = _paths(tmp_path)
+    paths.config_dir.mkdir(parents=True, exist_ok=True)
+    paths.env_file.write_text(
+        "SLSK_USER=olduser\nSLSK_PASS=oldpass\nSPOTIFY_REFRESH_TOKEN=keepme\n"
+    )
+    io = _scripted_io(
+        answers={"Library path": str(tmp_path / "m"), "Soulseek username": "newuser"},
+        secrets={"Soulseek password": "newpass"},
+        confirms={"Spotify": False},
+    )
+    run_wizard(paths, io, which=lambda _n: "/usr/bin/keyfinder-cli")
+    text = paths.env_file.read_text()
+    assert "SPOTIFY_REFRESH_TOKEN=keepme" in text  # unmanaged key survives
+    assert "SLSK_USER=newuser" in text  # answered value wins
+    # Spotify declined -> blank answers must not clobber (no existing value here, so blank ok)
+    assert "SLSK_PASS=newpass" in text
+
+
 def test_wizard_offers_keyfinder_install_and_runs_it(tmp_path: Path) -> None:
     paths = _paths(tmp_path)
     calls: list[int] = []
