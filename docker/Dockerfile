@@ -30,8 +30,11 @@ RUN git clone --depth 1 --branch "$LIBKEYFINDER_REF" \
 
 RUN git clone --depth 1 --branch "$KEYFINDER_CLI_REF" \
         https://github.com/EvanPurkhiser/keyfinder-cli /src/keyfinder-cli \
-    && PKG_CONFIG_PATH=/usr/local/lib/pkgconfig make -C /src/keyfinder-cli \
-    && make -C /src/keyfinder-cli install PREFIX=/usr/local
+    && PKG_CONFIG_PATH=/usr/local/lib/pkgconfig cmake -S /src/keyfinder-cli \
+        -B /build/keyfinder-cli -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr/local \
+    && cmake --build /build/keyfinder-cli --parallel \
+    && cmake --install /build/keyfinder-cli
 
 # --- Stage 2: runtime ------------------------------------------------------- #
 FROM python:3.11-slim AS base

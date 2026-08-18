@@ -50,9 +50,10 @@ fi
 
 git clone --depth 1 --branch "$KEYFINDER_CLI_REF" \
   https://github.com/EvanPurkhiser/keyfinder-cli "$workdir/keyfinder-cli"
-PKG_CONFIG_PATH="$PKGCFG:${PKG_CONFIG_PATH:-}" make -C "$workdir/keyfinder-cli"
-mkdir -p "$PREFIX/bin"
-install -m 0755 "$workdir/keyfinder-cli/keyfinder-cli" "$PREFIX/bin/keyfinder-cli"
+PKG_CONFIG_PATH="$PKGCFG:${PKG_CONFIG_PATH:-}" cmake -S "$workdir/keyfinder-cli" \
+  -B "$workdir/build-cli" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX"
+cmake --build "$workdir/build-cli" --parallel
+cmake --install "$workdir/build-cli"
 
 echo
 echo "Installed keyfinder-cli to $PREFIX/bin."
