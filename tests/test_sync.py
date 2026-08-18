@@ -7,6 +7,7 @@ mocked. No real Soulseek, no real downloads.
 from __future__ import annotations
 
 import io
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from selecta.sync import (
     parse_index,
     render_invocation,
     run_sync,
+    sldl_asset_name,
     sldl_asset_url,
 )
 
@@ -38,8 +40,9 @@ def _settings(tmp_path: Path) -> Settings:
 def test_detect_platform_linux_x64() -> None:
     plat = detect_platform(system="Linux", machine="x86_64")
     assert plat.key == "linux-x64"
-    assert plat.binary_name == "sldl"
-    assert plat.asset_name == "sldl_linux-x64.zip"
+    assert plat.binary_name == "sockseek"
+    assert plat.archive_ext == ".tar.gz"
+    assert sldl_asset_name(plat, "v3.0.5") == "sockseek_3.0.5_linux-x64.tar.gz"
 
 
 def test_detect_platform_macos_arm() -> None:
@@ -49,7 +52,8 @@ def test_detect_platform_macos_arm() -> None:
 
 def test_detect_platform_windows_exe() -> None:
     plat = detect_platform(system="Windows", machine="AMD64")
-    assert plat.binary_name == "sldl.exe"
+    assert plat.binary_name == "sockseek.exe"
+    assert plat.archive_ext == ".zip"
 
 
 def test_detect_platform_unsupported() -> None:
@@ -57,10 +61,16 @@ def test_detect_platform_unsupported() -> None:
         detect_platform(system="Plan9", machine="pdp11")
 
 
+def test_detect_platform_32bit_windows_unsupported() -> None:
+    # v3 dropped the 32-bit Windows build; i686 has no arch alias at all.
+    with pytest.raises(SldlError):
+        detect_platform(system="Windows", machine="i686")
+
+
 def test_asset_url_is_pinned_release() -> None:
     plat = detect_platform(system="Linux", machine="x86_64")
     url = sldl_asset_url(plat, release="v9.9.9")
-    assert url.endswith("/v9.9.9/sldl_linux-x64.zip")
+    assert url.endswith("/v9.9.9/sockseek_9.9.9_linux-x64.tar.gz")
     assert url.startswith("https://github.com/")
 
 
@@ -69,15 +79,24 @@ def test_asset_url_is_pinned_release() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def _fake_zip(binary_name: str = "sldl", payload: bytes = b"#!/bin/true\n") -> bytes:
+def _fake_zip(binary_name: str = "sockseek.exe", payload: bytes = b"#!/bin/true\n") -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as archive:
         archive.writestr(binary_name, payload)
     return buf.getvalue()
 
 
+def _fake_targz(binary_name: str = "sockseek", payload: bytes = b"#!/bin/true\n") -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+        info = tarfile.TarInfo(name=f"release/{binary_name}")
+        info.size = len(payload)
+        archive.addfile(info, io.BytesIO(payload))
+    return buf.getvalue()
+
+
 def test_ensure_sldl_downloads_and_extracts(tmp_path: Path) -> None:
-    blob = _fake_zip()
+    blob = _fake_targz()
     calls: list[str] = []
 
     def fetch(url: str) -> bytes:
@@ -87,13 +106,34 @@ def test_ensure_sldl_downloads_and_extracts(tmp_path: Path) -> None:
     plat = detect_platform(system="Linux", machine="x86_64")
     binary = ensure_sldl(tmp_path / "bin", platform=plat, fetch=fetch)
     assert binary.exists()
+    assert binary.name == "sockseek-v3.0.5"  # version-scoped install
     assert binary.read_bytes() == b"#!/bin/true\n"
     assert binary.stat().st_mode & 0o111  # executable
     assert len(calls) == 1
 
 
-def test_ensure_sldl_is_idempotent(tmp_path: Path) -> None:
+def test_ensure_sldl_extracts_from_zip_for_windows(tmp_path: Path) -> None:
     blob = _fake_zip()
+    plat = detect_platform(system="Windows", machine="AMD64")
+    binary = ensure_sldl(tmp_path / "bin", platform=plat, fetch=lambda _url: blob)
+    assert binary.name == "sockseek-v3.0.5.exe"
+    assert binary.read_bytes() == b"#!/bin/true\n"
+
+
+def test_ensure_sldl_replaces_stale_binaries(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "sldl").write_bytes(b"OLD-V2")  # pre-rename binary must not be reused
+    (bin_dir / "sockseek-v3.0.0").write_bytes(b"OLD-PIN")
+    plat = detect_platform(system="Linux", machine="x86_64")
+    binary = ensure_sldl(bin_dir, platform=plat, fetch=lambda _url: _fake_targz())
+    assert binary.name == "sockseek-v3.0.5"
+    assert not (bin_dir / "sldl").exists()
+    assert not (bin_dir / "sockseek-v3.0.0").exists()
+
+
+def test_ensure_sldl_is_idempotent(tmp_path: Path) -> None:
+    blob = _fake_targz()
     calls: list[str] = []
 
     def fetch(url: str) -> bytes:
@@ -107,7 +147,7 @@ def test_ensure_sldl_is_idempotent(tmp_path: Path) -> None:
 
 
 def test_ensure_sldl_checksum_mismatch_raises(tmp_path: Path) -> None:
-    blob = _fake_zip()
+    blob = _fake_targz()
     plat = detect_platform(system="Linux", machine="x86_64")
     with pytest.raises(SldlError, match="checksum"):
         ensure_sldl(
@@ -119,7 +159,7 @@ def test_ensure_sldl_checksum_mismatch_raises(tmp_path: Path) -> None:
 
 
 def test_ensure_sldl_checksum_match_ok(tmp_path: Path) -> None:
-    blob = _fake_zip()
+    blob = _fake_targz()
     plat = detect_platform(system="Linux", machine="x86_64")
     binary = ensure_sldl(
         tmp_path / "bin", platform=plat, fetch=lambda _url: blob, expected_sha256=hash_bytes(blob)
@@ -143,7 +183,9 @@ def test_render_invocation_includes_source_and_format(tmp_path: Path) -> None:
         output_dir=tmp_path / "out",
         index_path=tmp_path / "i.csv",
     )
-    assert "spotify://playlist/x" in inv.argv
+    assert inv.argv[1] == "spotify://playlist/x"  # input is positional in v3
+    assert "--input" not in inv.argv
+    assert "--output-dir" in inv.argv
     assert "--pref-format" in inv.argv
     assert "flac" in inv.argv
 
@@ -208,7 +250,7 @@ def test_run_sync_writes_then_removes_0600_credential_config(tmp_path: Path) -> 
         seen["existed"] = cfg.exists()
         seen["mode"] = cfg.stat().st_mode & 0o777
         seen["had_secret"] = "hunter2" in cfg.read_text()
-        out = Path(argv[argv.index("--path") + 1])
+        out = Path(argv[argv.index("--output-dir") + 1])
         (out / "a.flac").write_bytes(b"X")
         Path(argv[argv.index("--index-path") + 1]).write_text(index_csv, encoding="utf-8")
         seen["cfg_path"] = cfg
@@ -283,7 +325,7 @@ def _make_runner(downloads: dict[str, bytes], index_csv: str, returncode: int = 
     """A fake sldl: drops files into output_dir and writes the index csv."""
 
     def runner(argv: list[str], *, cwd=None) -> int:
-        output_dir = Path(argv[argv.index("--path") + 1])
+        output_dir = Path(argv[argv.index("--output-dir") + 1])
         index_path = Path(argv[argv.index("--index-path") + 1])
         for name, data in downloads.items():
             (output_dir / name).write_bytes(data)

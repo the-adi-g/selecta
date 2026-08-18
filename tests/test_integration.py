@@ -48,7 +48,7 @@ def _flac_runner(track_name: str) -> Callable[..., int]:
     """A fake sldl that drops a real synthetic FLAC and writes the index."""
 
     def runner(argv: list[str], *, cwd=None) -> int:
-        output_dir = Path(argv[argv.index("--path") + 1])
+        output_dir = Path(argv[argv.index("--output-dir") + 1])
         index_path = Path(argv[argv.index("--index-path") + 1])
         output_dir.mkdir(parents=True, exist_ok=True)
         _write_flac(output_dir / track_name)

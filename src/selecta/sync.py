@@ -30,6 +30,7 @@ import logging
 import os
 import platform as _platform
 import subprocess
+import tarfile
 import zipfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -53,23 +54,22 @@ __all__ = [
     "detect_platform",
     "download_source",
     "ensure_sldl",
+    "installed_binary_path",
     "parse_index",
     "render_invocation",
+    "sldl_asset_name",
     "run_sync",
     "sldl_asset_url",
 ]
 
-# --------------------------------------------------------------------------- #
-# Pinned binary coordinates (§5.3) — verified against fiso64/sockseek v2.6.0.
-# --------------------------------------------------------------------------- #
+# Pinned binary coordinates — verified against fiso64/sockseek v3.0.5.
 SLDL_REPO = "fiso64/sockseek"
-SLDL_RELEASE = "v2.6.0"
+SLDL_RELEASE = "v3.0.5"
 _RELEASE_BASE = f"https://github.com/{SLDL_REPO}/releases/download"
 
-# sldl flag names, centralised so a CLI change upstream is a one-line edit here.
-# Verified against the sockseek v2.6.0 README CLI reference.
-_FLAG_INPUT = "--input"
-_FLAG_PATH = "--path"
+# sockseek flag names, centralised so a CLI change upstream is a one-line edit
+# here. Verified against the sockseek v3.0.5 README (input is positional).
+_FLAG_OUTPUT = "--output-dir"
 _FLAG_INDEX = "--index-path"
 _FLAG_FORMAT = "--pref-format"
 _FLAG_MIN_BITRATE = "--min-bitrate"
@@ -94,11 +94,11 @@ class SldlError(RuntimeError):
 
 @dataclass(frozen=True)
 class Platform:
-    """A target platform and the sldl asset that serves it."""
+    """A target platform and the sockseek asset that serves it."""
 
     key: str  # e.g. "linux-x64"
-    binary_name: str  # "sldl" or "sldl.exe"
-    asset_name: str  # e.g. "sldl_linux-x64.zip"
+    binary_name: str  # "sockseek" or "sockseek.exe"
+    archive_ext: str  # ".tar.gz" or ".zip"
 
 
 _ARCH_ALIASES = {
@@ -116,21 +116,21 @@ _OS_ALIASES = {
     "windows": "win",
 }
 
-# Real release assets (verified against sockseek v2.6.0). Not every OS/arch the
-# host can report has a matching asset — there is no linux-arm64 build, and the
-# Windows build is x86-only (it runs fine on x64 Windows). Keyed (os, arch).
-_ASSET_BY_TARGET: dict[tuple[str, str], str] = {
-    ("linux", "x64"): "sldl_linux-x64.zip",
-    ("linux", "arm"): "sldl_linux-arm.zip",
-    ("osx", "x64"): "sldl_osx-x64.zip",
-    ("osx", "arm64"): "sldl_osx-arm64.zip",
-    ("win", "x86"): "sldl_win-x86.zip",
-    ("win", "x64"): "sldl_win-x86.zip",  # x86 build runs on x64 Windows
+# Real release assets (verified against sockseek v3.0.5). Not every OS/arch the
+# host can report has a matching asset — there is no linux-arm64 or win-x86
+# build. Keyed (os, arch) -> archive extension; the filename itself embeds the
+# release version, so it is derived in sldl_asset_name().
+_ARCHIVE_BY_TARGET: dict[tuple[str, str], str] = {
+    ("linux", "x64"): ".tar.gz",
+    ("linux", "arm"): ".tar.gz",
+    ("osx", "x64"): ".tar.gz",
+    ("osx", "arm64"): ".tar.gz",
+    ("win", "x64"): ".zip",
 }
 
 
 def detect_platform(system: str | None = None, machine: str | None = None) -> Platform:
-    """Resolve the current OS/arch to an sldl :class:`Platform` descriptor."""
+    """Resolve the current OS/arch to a sockseek :class:`Platform` descriptor."""
     sys_name = (system or _platform.system()).lower()
     mach = (machine or _platform.machine()).lower()
     os_key = _OS_ALIASES.get(sys_name)
@@ -138,20 +138,39 @@ def detect_platform(system: str | None = None, machine: str | None = None) -> Pl
     if os_key is None or arch_key is None:
         raise SldlError(f"Unsupported platform: system={sys_name!r} machine={mach!r}")
     key = f"{os_key}-{arch_key}"
-    asset_name = _ASSET_BY_TARGET.get((os_key, arch_key))
-    if asset_name is None:
-        available = ", ".join(sorted({a for a in _ASSET_BY_TARGET.values()}))
+    archive_ext = _ARCHIVE_BY_TARGET.get((os_key, arch_key))
+    if archive_ext is None:
+        available = ", ".join(sorted(f"{o}-{a}" for o, a in _ARCHIVE_BY_TARGET))
         raise SldlError(
             f"No sockseek release asset for {key!r}. Available: {available}. "
-            "(There is no 64-bit Linux ARM build upstream.)"
+            "(There is no linux-arm64 or win-x86 build upstream.)"
         )
-    binary_name = "sldl.exe" if os_key == "win" else "sldl"
-    return Platform(key=key, binary_name=binary_name, asset_name=asset_name)
+    binary_name = "sockseek.exe" if os_key == "win" else "sockseek"
+    return Platform(key=key, binary_name=binary_name, archive_ext=archive_ext)
+
+
+def sldl_asset_name(platform: Platform, release: str = SLDL_RELEASE) -> str:
+    """Release asset filename, e.g. ``sockseek_3.0.5_linux-x64.tar.gz``."""
+    version = release.removeprefix("v")
+    return f"sockseek_{version}_{platform.key}{platform.archive_ext}"
 
 
 def sldl_asset_url(platform: Platform, release: str = SLDL_RELEASE) -> str:
     """GitHub release download URL for the given platform's asset."""
-    return f"{_RELEASE_BASE}/{release}/{platform.asset_name}"
+    return f"{_RELEASE_BASE}/{release}/{sldl_asset_name(platform, release)}"
+
+
+def installed_binary_path(
+    bin_dir: Path, release: str = SLDL_RELEASE, platform: Platform | None = None
+) -> Path:
+    """Version-scoped install target, e.g. ``bin/sockseek-v3.0.5``.
+
+    Scoping the filename to the release means a pin bump can never silently
+    reuse a stale binary against new flags.
+    """
+    plat = platform or detect_platform()
+    suffix = ".exe" if plat.binary_name.endswith(".exe") else ""
+    return bin_dir / f"sockseek-{release}{suffix}"
 
 
 # --------------------------------------------------------------------------- #
@@ -182,7 +201,7 @@ def ensure_sldl(
     """
     plat = platform or detect_platform()
     bin_dir.mkdir(parents=True, exist_ok=True)
-    target = bin_dir / plat.binary_name
+    target = installed_binary_path(bin_dir, release, plat)
     if target.exists():
         return target
 
@@ -191,28 +210,50 @@ def ensure_sldl(
         actual = hash_bytes(data)
         if actual != expected_sha256:
             raise SldlError(
-                f"sldl asset checksum mismatch: expected {expected_sha256}, got {actual}"
+                f"sockseek asset checksum mismatch: expected {expected_sha256}, got {actual}"
             )
     _install_binary(data, plat, target)
     target.chmod(0o755)
+    _remove_stale_binaries(bin_dir, keep=target)
     return target
 
 
+def _remove_stale_binaries(bin_dir: Path, *, keep: Path) -> None:
+    """Best-effort cleanup of older downloader binaries (pre-rename or old pins)."""
+    stale = ["sldl", "sldl.exe", *(p.name for p in bin_dir.glob("sockseek-*"))]
+    for name in stale:
+        candidate = bin_dir / name
+        if candidate != keep:
+            candidate.unlink(missing_ok=True)
+
+
 def _install_binary(data: bytes, platform: Platform, target: Path) -> None:
-    """Write the binary to ``target``, extracting it from a zip asset if needed."""
-    if platform.asset_name.endswith(".zip"):
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            member = _find_binary_member(archive, platform.binary_name)
-            target.write_bytes(archive.read(member))
-    else:
-        target.write_bytes(data)
+    """Extract the binary from the release archive and write it to ``target``."""
+    if platform.archive_ext == ".zip":
+        with zipfile.ZipFile(io.BytesIO(data)) as zip_archive:
+            member = _find_binary_member(zip_archive, platform.binary_name)
+            target.write_bytes(zip_archive.read(member))
+        return
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar_archive:
+        for tar_member in tar_archive.getmembers():
+            if tar_member.isfile() and _basename(tar_member.name) == platform.binary_name:
+                extracted = tar_archive.extractfile(tar_member)
+                if extracted is None:  # pragma: no cover - isfile() rules this out
+                    break
+                target.write_bytes(extracted.read())
+                return
+    raise SldlError(f"{platform.binary_name!r} not found in sockseek release archive")
+
+
+def _basename(member_name: str) -> str:
+    return member_name.rsplit("/", 1)[-1]
 
 
 def _find_binary_member(archive: zipfile.ZipFile, binary_name: str) -> str:
     for name in archive.namelist():
-        if name.rsplit("/", 1)[-1] == binary_name:
+        if _basename(name) == binary_name:
             return name
-    raise SldlError(f"{binary_name!r} not found in sldl release archive")
+    raise SldlError(f"{binary_name!r} not found in sockseek release archive")
 
 
 # --------------------------------------------------------------------------- #
@@ -266,9 +307,8 @@ def render_invocation(
 
     argv: list[str] = [
         str(binary),
-        _FLAG_INPUT,
-        entry.source,
-        _FLAG_PATH,
+        entry.source,  # input is positional in sockseek v3
+        _FLAG_OUTPUT,
         str(output_dir),
         _FLAG_INDEX,
         str(index_path),

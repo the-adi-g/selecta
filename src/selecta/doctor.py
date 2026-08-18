@@ -103,11 +103,18 @@ def run_checks(
         )
     )
 
-    sldl_ok = (paths.bin_dir / "sldl").exists() or (paths.bin_dir / "sldl.exe").exists()
+    from selecta.sync import SldlError, installed_binary_path
+
+    try:
+        sldl_ok = installed_binary_path(paths.bin_dir).exists()
+        sldl_fix = f"auto-downloaded by '{APP_NAME} doctor' or the first sync"
+    except SldlError as exc:
+        sldl_ok = False
+        sldl_fix = str(exc)
     results.append(
         CheckResult(
-            "sldl binary", sldl_ok, required=False, detail="Soulseek downloader",
-            fix=f"auto-downloaded on first '{APP_NAME} sync'",
+            "sockseek binary", sldl_ok, required=False,
+            detail="Soulseek downloader (sldl)", fix=sldl_fix,
         )
     )
 
