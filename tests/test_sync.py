@@ -362,6 +362,28 @@ def test_run_sync_counts_failures(tmp_path: Path) -> None:
     assert summary.failed == 1
 
 
+def test_run_sync_nonzero_exit_counts_source_once(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    settings = _settings(tmp_path)
+    entries = [WatchlistEntry(source="spotify://p1")]
+    # sldl crashes (rc=2) after downloading one track; the partial index parses.
+    index_csv = "filepath,artist,title,state\nok.flac,A,Good,Downloaded\n"
+    runner = _make_runner({"ok.flac": b"OK"}, index_csv, returncode=2)
+    summary = run_sync(
+        db,
+        settings=settings,
+        entries=entries,
+        secrets=Secrets(),
+        binary=tmp_path / "sldl",
+        output_dir=tmp_path / "out",
+        runner=runner,
+    )
+    assert summary.added == 1  # partial result still ingested
+    assert summary.sources_failed == 1
+    assert summary.failed == 1  # the crash counts once, not per track
+    assert summary.per_source[0].process_failed is True
+
+
 def test_run_sync_records_membership(tmp_path: Path) -> None:
     db = Database.open(":memory:")
     settings = _settings(tmp_path)

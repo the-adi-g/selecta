@@ -281,10 +281,13 @@ def sync(ctx: typer.Context) -> None:
         )
         # Ingest organizes downloads into the library (WAV→FLAC, name_format).
         ingested = ingest_tracks(db, settings)
-    console.print(
-        f"[green]Synced:[/green] {summary.added} added, {summary.failed} failed; "
-        f"ingested {ingested.ingested} (deduped {ingested.deduped})."
+    msg = (
+        f"[green]Synced:[/green] {summary.added} added, {summary.failed} failed"
     )
+    if summary.sources_failed:
+        msg += f" ({summary.sources_failed} source(s) errored)"
+    msg += f"; ingested {ingested.ingested} (deduped {ingested.deduped})."
+    console.print(msg)
 
 
 @app.command()

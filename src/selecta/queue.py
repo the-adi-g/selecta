@@ -179,7 +179,7 @@ def drain_queue(
         db.set_queue_status(item.id, QueueStatus.DOWNLOADING)
         source = item.spotify_uri or item.raw_input
         try:
-            added, failed, ids = download_source(
+            outcome = download_source(
                 db,
                 entry=WatchlistEntry(source=source),
                 settings=settings,
@@ -194,11 +194,12 @@ def drain_queue(
             db.set_queue_status(item.id, QueueStatus.FAILED, note=str(exc))
             summary.failed += 1
             continue
-        if added > 0:
+        if outcome.added > 0:
             db.set_queue_status(item.id, QueueStatus.DONE)
             summary.done += 1
-            summary.track_ids.extend(ids)
+            summary.track_ids.extend(outcome.track_ids)
         else:
-            db.set_queue_status(item.id, QueueStatus.FAILED, note="not found")
+            note = f"sldl exit {outcome.process_rc}" if outcome.process_rc else "not found"
+            db.set_queue_status(item.id, QueueStatus.FAILED, note=note)
             summary.failed += 1
     return summary

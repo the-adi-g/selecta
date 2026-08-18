@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import os
 import platform as _platform
 import subprocess
@@ -39,7 +40,10 @@ from selecta.config import Secrets, Settings, WatchlistEntry
 from selecta.db import Database, TrackStatus
 from selecta.hashing import hash_bytes, hash_file
 
+_log = logging.getLogger(__name__)
+
 __all__ = [
+    "DownloadResult",
     "Invocation",
     "Platform",
     "SldlError",
@@ -383,6 +387,7 @@ class SourceResult:
     source: str
     added: int = 0
     failed: int = 0
+    process_failed: bool = False
     track_ids: list[int] = field(default_factory=list)
 
 
@@ -391,7 +396,18 @@ class SyncSummary:
     run_id: int
     added: int
     failed: int
+    sources_failed: int = 0
     per_source: list[SourceResult] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class DownloadResult:
+    """Outcome of one sldl invocation: track counts plus the process exit code."""
+
+    added: int = 0
+    failed_tracks: int = 0
+    process_rc: int = 0
+    track_ids: list[int] = field(default_factory=list)
 
 
 def default_runner(argv: list[str], *, cwd: Path | None = None) -> int:
@@ -440,7 +456,9 @@ def run_sync(
         )
         summary.per_source.append(result)
         summary.added += result.added
-        summary.failed += result.failed
+        # A crashed process counts once per source, never per phantom track.
+        summary.failed += result.failed + (1 if result.process_failed else 0)
+        summary.sources_failed += 1 if result.process_failed else 0
 
     db.finish_sync_run(run_id, added=summary.added, failed=summary.failed)
     return summary
@@ -459,7 +477,7 @@ def _sync_one(
 ) -> SourceResult:
     result = SourceResult(source=entry.source)
     playlist_id = db.upsert_playlist(entry.source, entry.name)
-    added, failed, track_ids = download_source(
+    outcome = download_source(
         db,
         entry=entry,
         settings=settings,
@@ -470,7 +488,10 @@ def _sync_one(
         runner=runner,
         playlist_id=playlist_id,
     )
-    result.added, result.failed, result.track_ids = added, failed, track_ids
+    result.added = outcome.added
+    result.failed = outcome.failed_tracks
+    result.process_failed = outcome.process_rc != 0
+    result.track_ids = outcome.track_ids
     db.mark_playlist_synced(playlist_id)
     return result
 
@@ -486,12 +507,13 @@ def download_source(
     index_path: Path,
     runner: Callable[..., int],
     playlist_id: int | None = None,
-) -> tuple[int, int, list[int]]:
+) -> DownloadResult:
     """Run sldl for one source and upsert the successfully downloaded tracks.
 
-    Shared by watchlist sync and the v0.2 queue drain. Returns
-    ``(added, failed, track_ids)``. When ``playlist_id`` is given, each new
-    track is also recorded as a member of that playlist.
+    Shared by watchlist sync and the queue drain. When ``playlist_id`` is
+    given, each new track is also recorded as a member of that playlist. A
+    non-zero exit is reported via ``process_rc`` (partial results are still
+    parsed from the index), separate from per-track failures.
     """
     invocation = render_invocation(
         binary=binary,
@@ -514,12 +536,12 @@ def download_source(
     finally:
         _remove_credential_config(invocation)
     if returncode != 0:
-        # A non-zero exit may still have partial results in the index; parse what
-        # we can and count the rest as failures.
-        failed += 1
+        # A non-zero exit may still have partial results in the index; parse
+        # what we can and report the crash separately via process_rc.
+        _log.warning("sldl exited %d for %r; parsing partial index", returncode, entry.source)
 
     if not index_path.exists():
-        return added, failed, track_ids
+        return DownloadResult(added, failed, returncode, track_ids)
 
     for item in parse_index(index_path.read_text(encoding="utf-8")):
         if not item.succeeded:
@@ -545,4 +567,4 @@ def download_source(
         added += 1
         track_ids.append(track_id)
 
-    return added, failed, track_ids
+    return DownloadResult(added, failed, returncode, track_ids)
