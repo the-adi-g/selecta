@@ -110,6 +110,16 @@ def test_dedup_on_empty_db(env: tuple[Path, Path, list[str]]) -> None:
     assert "Dedup" in result.output
 
 
+def test_run_chains_steps_on_empty_state(env: tuple[Path, Path, list[str]]) -> None:
+    # Empty watchlist + empty DB: every step runs, none touches the network.
+    _config, _data, flags = env
+    result = runner.invoke(app, [*flags, "run"])
+    assert result.exit_code == 0
+    assert "empty" in result.output.lower()  # sync: nothing watched
+    assert "Nothing to analyze" in result.output
+    assert "Tag:" in result.output
+
+
 def test_missing_config_is_friendly_error(tmp_path: Path) -> None:
     # No settings.yaml -> a friendly nudge to run init, not a traceback.
     flags = ["--config", str(tmp_path / "nope"), "--data", str(tmp_path / "d")]

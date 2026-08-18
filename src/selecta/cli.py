@@ -22,7 +22,9 @@ from selecta import APP_NAME, __version__
 from selecta.config import (
     AppPaths,
     ConfigError,
+    Secrets,
     Settings,
+    Watchlist,
     WatchlistEntry,
     add_watchlist_entry,
     load_secrets,
@@ -268,87 +270,153 @@ def enqueue(
         console.print(f"[green]Queued[/green] {source!r}. It'll download on the next run.")
 
 
-@app.command()
-def sync(ctx: typer.Context) -> None:
-    """Download missing tracks for each watchlist source via sldl."""
-    from selecta.sync import SLDL_RELEASE, ensure_sldl, run_sync
+# --------------------------------------------------------------------------- #
+# Pipeline steps — shared by the individual commands and `run`, which loads
+# settings/secrets/watchlist and opens the DB exactly once.
+# --------------------------------------------------------------------------- #
 
-    app_ctx = _ctx(ctx)
-    settings = _settings(app_ctx)
-    watchlist = load_watchlist(app_ctx.paths.config_dir)
-    secrets = load_secrets(app_ctx.paths.env_file)
-    if not watchlist.entries:
-        console.print("Watchlist is empty. Add sources with [bold]add[/bold].")
-        return
 
-    download_dir = settings.library.path
+def _ensure_downloader(app_ctx: AppContext, settings: Settings) -> Path:
+    from selecta.sync import SLDL_RELEASE, ensure_sldl
 
-    from selecta.library import ingest_tracks
-
-    binary = ensure_sldl(
+    return ensure_sldl(
         app_ctx.paths.bin_dir, release=settings.sync.sldl_release or SLDL_RELEASE
     )
-    with _open_db(app_ctx) as db:
-        summary = run_sync(
-            db,
-            settings=settings,
-            entries=watchlist.entries,
-            secrets=secrets,
-            binary=binary,
-            output_dir=download_dir,
-            work_dir=app_ctx.paths.data_dir,
-        )
-        # Ingest organizes downloads into the library (WAV→FLAC, name_format).
-        ingested = ingest_tracks(db, settings)
-    msg = (
-        f"[green]Synced:[/green] {summary.added} added, {summary.failed} failed"
+
+
+def _do_sync(
+    db: Database,
+    app_ctx: AppContext,
+    *,
+    settings: Settings,
+    secrets: Secrets,
+    watchlist: Watchlist,
+) -> None:
+    from selecta.library import ingest_tracks
+    from selecta.sync import run_sync
+
+    if not watchlist.entries:
+        console.print("Watchlist is empty. Add playlists with [bold]add[/bold].")
+        return
+
+    binary = _ensure_downloader(app_ctx, settings)
+    summary = run_sync(
+        db,
+        settings=settings,
+        entries=watchlist.entries,
+        secrets=secrets,
+        binary=binary,
+        output_dir=settings.library.path,
+        work_dir=app_ctx.paths.data_dir,
     )
+    # Ingest organizes downloads into the library (WAV→FLAC, name_format).
+    ingested = ingest_tracks(db, settings)
+    msg = f"[green]Synced:[/green] {summary.added} added, {summary.failed} failed"
     if summary.sources_failed:
         msg += f" ({summary.sources_failed} source(s) errored)"
     msg += f"; ingested {ingested.ingested} (deduped {ingested.deduped})."
     console.print(msg)
 
 
-@app.command()
-def dedup(ctx: typer.Context) -> None:
-    """Collapse duplicate tracks, keeping the preferred (lossless) copy."""
+def _do_poll_and_drain(
+    db: Database,
+    app_ctx: AppContext,
+    *,
+    settings: Settings,
+    secrets: Secrets,
+    watchlist: Watchlist,
+) -> None:
+    """Poll watched playlists into the queue, then drain pending requests."""
+    from selecta.library import ingest_tracks
+    from selecta.queue import drain_queue, poll_playlists
+    from selecta.spotify import SpotifyError, is_spotify_url
+
+    if any(is_spotify_url(e.source) for e in watchlist.entries):
+        try:
+            poll = poll_playlists(db, watchlist.entries, secrets)
+            console.print(
+                f"[green]Polled:[/green] {poll.queued} queued, {poll.duplicates} already had."
+            )
+        except SpotifyError as exc:
+            console.print(f"[yellow]Spotify polling skipped:[/yellow] {exc}")
+
+    if db.queue_by_status("pending"):
+        binary = _ensure_downloader(app_ctx, settings)
+        drain = drain_queue(
+            db,
+            settings,
+            secrets,
+            binary=binary,
+            output_dir=settings.library.path,
+            work_dir=app_ctx.paths.data_dir,
+        )
+        ingest_tracks(db, settings)
+        console.print(f"[green]Drained queue:[/green] {drain.done} got, {drain.failed} missed.")
+
+
+def _do_dedup(db: Database) -> None:
     from selecta.library import dedup as run_dedup
 
-    app_ctx = _ctx(ctx)
-    with _open_db(app_ctx) as db:
-        result = run_dedup(db)
+    result = run_dedup(db)
     console.print(
         f"[green]Dedup:[/green] {len(result.kept)} kept, removed {len(result.removed)}."
     )
 
 
+def _do_analyze(db: Database, app_ctx: AppContext, *, settings: Settings) -> None:
+    from selecta.analyze import analyze_tracks, build_analyzer
+
+    pending = db.tracks_needing_analysis(settings.analysis.analyzer_version)
+    if not pending:
+        console.print("Nothing to analyze.")
+        return
+    analyzer = build_analyzer(settings, models_dir=app_ctx.paths.models_dir)
+    summary = analyze_tracks(db, analyzer)
+    console.print(f"[green]Analyzed:[/green] {summary.analyzed} ok, {summary.failed} failed.")
+
+
+def _do_tag(db: Database, *, settings: Settings) -> None:
+    from selecta.tag import tag_tracks
+
+    summary = tag_tracks(db, settings)
+    console.print(f"[green]Tag:[/green] tagged {summary.tagged}, {summary.failed} failed.")
+
+
+@app.command()
+def sync(ctx: typer.Context) -> None:
+    """Download missing tracks for each watched playlist via sockseek."""
+    app_ctx = _ctx(ctx)
+    settings = _settings(app_ctx)
+    watchlist = load_watchlist(app_ctx.paths.config_dir)
+    secrets = load_secrets(app_ctx.paths.env_file)
+    with _open_db(app_ctx) as db:
+        _do_sync(db, app_ctx, settings=settings, secrets=secrets, watchlist=watchlist)
+
+
+@app.command()
+def dedup(ctx: typer.Context) -> None:
+    """Collapse duplicate tracks, keeping the preferred (lossless) copy."""
+    app_ctx = _ctx(ctx)
+    with _open_db(app_ctx) as db:
+        _do_dedup(db)
+
+
 @app.command()
 def analyze(ctx: typer.Context) -> None:
     """Analyze downloaded tracks (BPM, key/Camelot, energy, genre, mood)."""
-    from selecta.analyze import analyze_tracks, build_analyzer
-
     app_ctx = _ctx(ctx)
     settings = _settings(app_ctx)
     with _open_db(app_ctx) as db:
-        pending = db.tracks_needing_analysis(settings.analysis.analyzer_version)
-        if not pending:
-            console.print("Nothing to analyze.")
-            return
-        analyzer = build_analyzer(settings, models_dir=app_ctx.paths.models_dir)
-        summary = analyze_tracks(db, analyzer)
-    console.print(f"[green]Analyzed:[/green] {summary.analyzed} ok, {summary.failed} failed.")
+        _do_analyze(db, app_ctx, settings=settings)
 
 
 @app.command()
 def tag(ctx: typer.Context) -> None:
     """Write analysis into file tags (rekordbox-readable fields)."""
-    from selecta.tag import tag_tracks
-
     app_ctx = _ctx(ctx)
     settings = _settings(app_ctx)
     with _open_db(app_ctx) as db:
-        summary = tag_tracks(db, settings)
-    console.print(f"[green]Tag:[/green] tagged {summary.tagged}, {summary.failed} failed.")
+        _do_tag(db, settings=settings)
 
 
 @app.command()
@@ -358,8 +426,6 @@ def status(ctx: typer.Context) -> None:
     with _open_db(app_ctx) as db:
         counts = db.status_counts()
         last = db.last_sync_run()
-
-    with _open_db(app_ctx) as db:
         queue_counts = db.queue_status_counts()
 
     table = Table(title=f"{APP_NAME} status")
@@ -387,49 +453,16 @@ def status(ctx: typer.Context) -> None:
 def run_all(ctx: typer.Context) -> None:
     """Chain sync → poll → drain → dedup → analyze → tag (the scheduler's entrypoint)."""
     console.rule(f"{APP_NAME} run")
-    sync(ctx)
-    _poll_and_drain(_ctx(ctx))
-    dedup(ctx)
-    analyze(ctx)
-    tag(ctx)
-
-
-def _poll_and_drain(app_ctx: AppContext) -> None:
-    """v0.2 on-the-go ingestion: poll watched playlists, then drain the queue."""
-    from selecta.library import ingest_tracks
-    from selecta.queue import drain_queue, poll_playlists
-    from selecta.spotify import SpotifyError
-    from selecta.sync import SLDL_RELEASE, ensure_sldl
-
+    app_ctx = _ctx(ctx)
     settings = _settings(app_ctx)
     watchlist = load_watchlist(app_ctx.paths.config_dir)
     secrets = load_secrets(app_ctx.paths.env_file)
-
     with _open_db(app_ctx) as db:
-        spotify_entries = [e for e in watchlist.entries if "spotify" in e.source.lower()]
-        if spotify_entries:
-            try:
-                poll = poll_playlists(db, watchlist.entries, secrets)
-                console.print(
-                    f"[green]Polled:[/green] {poll.queued} queued, {poll.duplicates} already had."
-                )
-            except SpotifyError as exc:
-                console.print(f"[yellow]Spotify polling skipped:[/yellow] {exc}")
-
-        if db.queue_by_status("pending"):
-            binary = ensure_sldl(
-                app_ctx.paths.bin_dir, release=settings.sync.sldl_release or SLDL_RELEASE
-            )
-            drain = drain_queue(
-                db,
-                settings,
-                secrets,
-                binary=binary,
-                output_dir=settings.library.path,
-                work_dir=app_ctx.paths.data_dir,
-            )
-            ingest_tracks(db, settings)
-            console.print(f"[green]Drained queue:[/green] {drain.done} got, {drain.failed} missed.")
+        _do_sync(db, app_ctx, settings=settings, secrets=secrets, watchlist=watchlist)
+        _do_poll_and_drain(db, app_ctx, settings=settings, secrets=secrets, watchlist=watchlist)
+        _do_dedup(db)
+        _do_analyze(db, app_ctx, settings=settings)
+        _do_tag(db, settings=settings)
 
 
 if __name__ == "__main__":
