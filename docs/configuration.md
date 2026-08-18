@@ -77,8 +77,9 @@ into the queue, not the watchlist.
 ## `.env` (secrets only)
 
 ```
-SLSK_USER=          SLSK_PASS=
-SPOTIFY_CLIENT_ID=  SPOTIFY_CLIENT_SECRET=
+SLSK_USER=              SLSK_PASS=
+SPOTIFY_CLIENT_ID=      SPOTIFY_CLIENT_SECRET=
+SPOTIFY_REFRESH_TOKEN=  # from the one-time browser login (see README "Before you start")
 ```
 
 Never put secrets in YAML, never pass them as CLI flags (shell history), never

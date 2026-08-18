@@ -192,6 +192,7 @@ def init(ctx: typer.Context) -> None:
     )
     settings = run_wizard(app_ctx.paths, io)
     _provision_downloader(app_ctx, settings)
+    _remind_missing(app_ctx, settings)
 
     paths = app_ctx.paths
     console.print(
@@ -258,6 +259,24 @@ def doctor(ctx: typer.Context) -> None:
         f"[green]All required checks passed — you're ready.[/green] "
         f"Try [bold]{APP_NAME} run[/bold]."
     )
+
+
+def _remind_missing(app_ctx: AppContext, settings: Settings | None) -> None:
+    """Post-init nudge: list anything doctor would flag, with the exact fix."""
+    from selecta.doctor import run_checks
+
+    results = run_checks(app_ctx.paths, settings, env=_secrets_env(app_ctx))
+    missing = [r for r in results if not r.ok]
+    if not missing:
+        console.print("[green]Environment check: everything's in place.[/green]")
+        return
+    console.print(
+        "\n[yellow]Still missing[/yellow] (the pipeline degrades or skips without these):"
+    )
+    for r in missing:
+        req = "[red]required[/red]" if r.required else "[dim]optional[/dim]"
+        console.print(f"  • {r.name} ({req}) — {r.detail}\n    fix: {r.fix}")
+    console.print(f"[dim]Re-check anytime with '{APP_NAME} doctor'.[/dim]")
 
 
 def _provision_downloader(app_ctx: AppContext, settings: Settings | None) -> None:
@@ -367,6 +386,12 @@ def _do_sync(
     if not watchlist.entries:
         console.print("Watchlist is empty. Add playlists with [bold]add[/bold].")
         return
+    if not (secrets.slsk_user and secrets.slsk_pass):
+        console.print(
+            "[red]Soulseek credentials missing[/red] — set SLSK_USER and SLSK_PASS in "
+            f"{app_ctx.paths.env_file} (downloads are skipped until then)."
+        )
+        return
 
     binary = _ensure_downloader(app_ctx, settings)
     summary = run_sync(
@@ -445,6 +470,14 @@ def _do_analyze(db: Database, app_ctx: AppContext, *, settings: Settings) -> Non
     pending = db.tracks_needing_analysis(settings.analysis.analyzer_version)
     if not pending:
         console.print("Nothing to analyze.")
+        return
+    import importlib.util
+
+    if importlib.util.find_spec("essentia") is None:
+        console.print(
+            f"[red]Essentia isn't installed[/red] — {len(pending)} track(s) are waiting.\n"
+            "Install it with: pip install 'selecta[analysis]'  (they'll be analyzed next run)."
+        )
         return
     analyzer = build_analyzer(settings, models_dir=app_ctx.paths.models_dir)
     summary = analyze_tracks(db, analyzer)

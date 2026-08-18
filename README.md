@@ -61,6 +61,27 @@ Configuration is layered: built-in defaults → `settings.yaml` / `watchlist.yam
 → `.env` secrets → raw `sockseek` passthrough (`sync.extra_args`).
 **Linux-first, macOS supported.**
 
+## Before you start
+
+You need, in order of importance:
+
+1. **A Soulseek account** — any username/password (make a dedicated one at
+   [slsknet.org](https://www.slsknet.org/); it's registered on first login).
+2. **A Spotify developer app** (free, 5 min) — [dashboard](https://developer.spotify.com/dashboard)
+   → Create app → tick **Web API** → add Redirect URI **exactly**
+   `http://127.0.0.1:48721/callback` → copy the Client ID/secret. Under
+   **User Management**, add the Spotify account you'll log in with. Note:
+   Spotify requires the app owner to have **Premium**, and since 2025 playlist
+   reads need a one-time browser login — the first sync opens it, prints a
+   refresh token, and `SPOTIFY_REFRESH_TOKEN=` in `.env` makes it permanent.
+3. **Docker** (for the one-command path), or natively: **Python 3.11+** and
+   **ffmpeg** (`brew install ffmpeg` / `apt install ffmpeg`).
+
+Everything else (the sockseek downloader, Essentia models, keyfinder-cli) is
+fetched or offered automatically — `selecta init` ends with an environment
+check that lists anything missing and the exact fix, and `selecta doctor`
+re-checks anytime.
+
 ## Quick start
 
 ### One command (recommended)
