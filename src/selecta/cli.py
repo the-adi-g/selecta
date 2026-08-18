@@ -425,7 +425,14 @@ def _do_poll_and_drain(
 
 def _do_dedup(db: Database) -> None:
     from selecta.library import dedup as run_dedup
+    from selecta.library import reconcile
 
+    gone = reconcile(db)
+    if gone.forgotten:
+        console.print(
+            f"[yellow]Forgot {len(gone.forgotten)} track(s)[/yellow] whose files were "
+            "deleted from the library."
+        )
     result = run_dedup(db)
     console.print(
         f"[green]Dedup:[/green] {len(result.kept)} kept, removed {len(result.removed)}."

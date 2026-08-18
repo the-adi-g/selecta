@@ -223,6 +223,36 @@ def _add_file_track(db: Database, root: Path, name: str, content: bytes, *, arti
     )
 
 
+def test_reconcile_forgets_missing_files(tmp_path: Path) -> None:
+    from selecta.library import reconcile
+
+    db = Database.open(":memory:")
+    lib = tmp_path / "lib"
+    kept = _add_file_track(db, lib, "a.flac", b"A", artist="X", title="Keep", fmt="flac")
+    ghost = _add_file_track(db, lib, "b.flac", b"B", artist="X", title="Gone", fmt="flac")
+    pid = db.upsert_playlist("https://open.spotify.com/playlist/p", "P")
+    db.add_membership(pid, ghost)
+    db.record_analysis(ghost, analyzer_version="1", bpm=120)
+    (lib / "b.flac").unlink()
+
+    result = reconcile(db)
+
+    assert result.forgotten == [ghost]
+    assert [t.id for t in db.all_tracks()] == [kept]
+    # cascades: membership and analysis rows are gone too
+    assert db.tracks_in_playlist(pid) == []
+    assert db.get_analysis(ghost) is None
+
+
+def test_reconcile_noop_when_all_files_present(tmp_path: Path) -> None:
+    from selecta.library import reconcile
+
+    db = Database.open(":memory:")
+    lib = tmp_path / "lib"
+    _add_file_track(db, lib, "a.flac", b"A", artist="X", title="Keep", fmt="flac")
+    assert reconcile(db).forgotten == []
+
+
 def test_dedup_keeps_flac_over_mp3(tmp_path: Path) -> None:
     db = Database.open(":memory:")
     lib = tmp_path / "lib"

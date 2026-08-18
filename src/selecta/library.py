@@ -340,6 +340,29 @@ def _track_quality(track: Track) -> tuple[int, int, int]:
     return quality_rank(track.format, bitrate_kbps=bitrate, size=path.stat().st_size)
 
 
+@dataclass
+class ReconcileResult:
+    forgotten: list[int] = field(default_factory=list)
+
+
+def reconcile(db: Database) -> ReconcileResult:
+    """Sync the DB to disk: forget tracks whose files no longer exist.
+
+    Deleting a file from the library is treated as intent — the row (and its
+    analysis/memberships, via cascade) is removed so the ledger matches disk.
+    Nothing is re-downloaded (sockseek's own index remembers it was fetched;
+    use ``enqueue`` to get a track back) and Spotify is never touched.
+    """
+    result = ReconcileResult()
+    for track in db.all_tracks():
+        if not Path(track.filepath).exists():
+            db.conn.execute("DELETE FROM tracks WHERE id = ?", (track.id,))
+            result.forgotten.append(track.id)
+    if result.forgotten:
+        db.conn.commit()
+    return result
+
+
 def dedup(db: Database) -> DedupResult:
     """Collapse tracks sharing a normalized artist+title key.
 

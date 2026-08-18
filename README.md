@@ -151,6 +151,11 @@ encodings (same artist+title keeps the best copy: lossless > bitrate > size).
 Playlist membership is recorded in SQLite and written into each file's
 **Grouping** tag, so rekordbox can group by source playlist.
 
+Deletes are one-way and local: removing a track from a Spotify playlist never
+deletes your file, and deleting a file from the library makes selecta *forget*
+it on the next run (the DB row is removed; nothing is re-downloaded — use
+`enqueue` if you want it back). Spotify is read-only and is never modified.
+
 ## Scheduling
 
 Run unattended via the units in [`deploy/`](deploy/): **systemd**
