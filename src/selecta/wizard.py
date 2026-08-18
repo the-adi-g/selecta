@@ -20,8 +20,6 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
-import yaml
-
 from selecta.config import AppPaths, Settings
 
 __all__ = ["WizardIO", "run_wizard"]
@@ -139,7 +137,6 @@ def _run_install_script() -> bool:
 
 def _write_settings(path: Path, s: Settings) -> None:
     """Write a self-documenting settings.yaml with the user's chosen values."""
-    fallbacks = yaml.safe_dump(s.sync.fallback_formats, default_flow_style=True).strip()
     text = f"""\
 # selecta settings — edit any time. Precedence:
 #   overrides > SELECTA_* env vars > this file > built-in defaults.
@@ -147,13 +144,12 @@ def _write_settings(path: Path, s: Settings) -> None:
 
 library:
   path: "{s.library.path}"          # root of your organized library
-  # name_format tokens: {{artist}} {{title}} {{album}} {{key}} {{bpm}}; a "/" makes subdirs
+  # name_format tokens: {{artist}} {{title}} {{album}}; a "/" makes subdirs
   name_format: "{s.library.name_format}"
   transcode_wav_to_flac: {str(s.library.transcode_wav_to_flac).lower()}   # WAV has no tag container
 
 sync:
   preferred_format: {s.sync.preferred_format}
-  fallback_formats: {fallbacks}
   min_bitrate_kbps: {s.sync.min_bitrate_kbps}
   sldl_release: null            # null = use the pinned default
   # >>> Extra sldl configuration goes here <<<

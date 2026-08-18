@@ -27,7 +27,6 @@ from typing import Any
 __all__ = [
     "Analysis",
     "Database",
-    "Playlist",
     "QueueItem",
     "QueueStatus",
     "SourceChannel",
@@ -105,14 +104,6 @@ class Analysis:
     danceability: float | None
     analyzer_version: str
     analyzed_at: str
-
-
-@dataclass(frozen=True)
-class Playlist:
-    id: int
-    source: str
-    name: str | None
-    last_synced: str | None
 
 
 @dataclass(frozen=True)
@@ -616,11 +607,6 @@ def _to_track(row: sqlite3.Row | None) -> Track | None:
 def _to_analysis(row: sqlite3.Row | None) -> Analysis | None:
     d = _row(row)
     return Analysis(**d) if d is not None else None
-
-
-def _to_playlist(row: sqlite3.Row | None) -> Playlist | None:
-    d = _row(row)
-    return Playlist(**d) if d is not None else None
 
 
 def _to_sync_run(row: sqlite3.Row | None) -> SyncRun | None:

@@ -168,8 +168,6 @@ def render_relative_path(name_format: str, meta: TrackMeta) -> Path:
         artist=_sanitize_token(meta.artist),
         title=_sanitize_token(meta.title),
         album=_sanitize_token(meta.album),
-        key="",
-        bpm="",
     )
     rendered = name_format.format_map(tokens).strip().strip("/")
     # Collapse separator artefacts from empty tokens (e.g. " - " with no artist).

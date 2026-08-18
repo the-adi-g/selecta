@@ -73,10 +73,6 @@ KeyBackend = Literal["keyfinder", "essentia"]
 ScheduleMode = Literal["manual", "timer"]
 
 
-def _default_fallback_formats() -> list[AudioFormat]:
-    return ["flac", "mp3"]
-
-
 class _Strict(BaseModel):
     """Base for config models: reject unknown keys so typos surface loudly."""
 
@@ -89,7 +85,7 @@ class LibrarySettings(_Strict):
     path: Path = Field(..., description="Root of the canonical library (required).")
     name_format: str = Field(
         "{artist} - {title}",
-        description="Filename/layout template; supports {artist} {title} {album} {key} {bpm}.",
+        description="Filename/layout template; supports {artist} {title} {album}.",
     )
     transcode_wav_to_flac: bool = Field(
         True,
@@ -101,7 +97,6 @@ class SyncSettings(_Strict):
     """Soulseek-download (sldl) preferences."""
 
     preferred_format: AudioFormat = "flac"
-    fallback_formats: list[AudioFormat] = Field(default_factory=_default_fallback_formats)
     min_bitrate_kbps: int = Field(320, ge=0)
     sldl_release: str | None = Field(
         None,
