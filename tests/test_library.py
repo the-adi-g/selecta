@@ -16,6 +16,7 @@ from selecta.library import (
     ingest_path,
     normalize_track_key,
     quality_rank,
+    reconcile,
     render_relative_path,
 )
 
@@ -235,6 +236,67 @@ def test_dedup_groups_by_isrc_across_spellings(tmp_path: Path) -> None:
     # Different normalized titles, same ISRC -> one group, flac kept.
     assert result.kept == [a]
     assert result.removed == [b]
+
+
+def test_dedup_migrates_memberships_to_keeper(tmp_path: Path) -> None:
+    from selecta.db import EventKind
+
+    db = Database.open(":memory:")
+    lib = tmp_path / "lib"
+    keeper = _add_file_track(db, lib, "a.flac", b"FLACBYTES!", artist="Bicep", title="Glue",
+                             fmt="flac")
+    loser = _add_file_track(db, lib, "b.mp3", b"tiny", artist="Bicep", title="Glue", fmt="mp3")
+    shared = db.upsert_playlist("spotify://p1", "Warmup")
+    only_loser = db.upsert_playlist("manual:Wedding", "Wedding")
+    db.add_membership(shared, keeper)
+    db.add_membership(shared, loser)
+    db.add_membership(only_loser, loser)
+    db.fill_track_meta(loser, isrc="GBXYZ7654321")
+
+    result = dedup(db)
+    assert result.kept == [keeper] and result.removed == [loser]
+    # The keeper inherited the loser's exclusive membership and its ISRC.
+    member_ids = {t.id for t in db.tracks_in_playlist(only_loser)}
+    assert member_ids == {keeper}
+    kept = db.get_track(keeper)
+    assert kept is not None and kept.isrc == "GBXYZ7654321"
+    kinds = [e.kind for e in db.events_since("1970")]
+    assert kinds.count(EventKind.TRACK_REPLACED.value) == 1
+
+
+def test_reconcile_records_forgotten_event(tmp_path: Path) -> None:
+    from selecta.db import EventKind
+
+    db = Database.open(":memory:")
+    gone = tmp_path / "gone.flac"
+    gone.write_bytes(b"x")
+    tid = db.upsert_track(content_hash="h1", filepath=str(gone), title="U", artist="DJ S")
+    gone.unlink()
+    result = reconcile(db)
+    assert result.forgotten == [tid]
+    events = [e for e in db.events_since("1970") if e.kind == EventKind.TRACK_FORGOTTEN.value]
+    assert len(events) == 1 and events[0].title == "U" and events[0].detail == str(gone)
+
+
+def test_membership_events_fire_only_on_state_change() -> None:
+    from selecta.db import EventKind
+
+    db = Database.open(":memory:")
+    tid = db.upsert_track(content_hash="m1", filepath="/a.flac", title="Glue", artist="Bicep")
+    pid = db.upsert_playlist("spotify://p1", "Warmup")
+
+    db.add_membership(pid, tid)
+    db.add_membership(pid, tid)  # poll re-add: no new event
+    db.mark_membership_removed(pid, tid)
+    db.mark_membership_removed(pid, tid)  # already removed: no new event
+    db.add_membership(pid, tid)  # re-add after removal: new event
+
+    kinds = [e.kind for e in db.events_since("1970")]
+    assert kinds.count(EventKind.MEMBERSHIP_ADDED.value) == 2
+    assert kinds.count(EventKind.MEMBERSHIP_REMOVED.value) == 1
+    added = [e for e in db.events_since("1970")
+             if e.kind == EventKind.MEMBERSHIP_ADDED.value]
+    assert all(e.detail == "Warmup" for e in added)
 
 
 def test_reconcile_forgets_missing_files(tmp_path: Path) -> None:

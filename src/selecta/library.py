@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from selecta.config import Settings
-from selecta.db import Database, Track, TrackStatus
+from selecta.db import Database, EventKind, Track, TrackStatus
 from selecta.hashing import hash_file
 
 __all__ = [
@@ -356,6 +356,13 @@ def reconcile(db: Database) -> ReconcileResult:
     result = ReconcileResult()
     for track in db.all_tracks():
         if not Path(track.filepath).exists():
+            db.record_event(
+                EventKind.TRACK_FORGOTTEN,
+                track_id=track.id,
+                title=track.title,
+                artist=track.artist,
+                detail=track.filepath,
+            )
             db.conn.execute("DELETE FROM tracks WHERE id = ?", (track.id,))
             result.forgotten.append(track.id)
     if result.forgotten:
@@ -388,25 +395,41 @@ def dedup(db: Database) -> DedupResult:
                 result.kept.append(tracks[0].id)
             continue
         keeper = max(tracks, key=_track_quality)
-        keeper_path = Path(keeper.filepath).resolve()
         result.kept.append(keeper.id)
         for track in tracks:
             if track.id == keeper.id:
                 continue
             result.removed.append(track.id)
-            _delete_track(db, track, result, keeper_path=keeper_path)
+            _delete_track(db, track, result, keeper=keeper)
 
     return result
 
 
 def _delete_track(
-    db: Database, track: Track, result: DedupResult, *, keeper_path: Path | None = None
+    db: Database, track: Track, result: DedupResult, *, keeper: Track | None = None
 ) -> None:
     path = Path(track.filepath)
     # Never unlink the file the keeper points at (defends against two rows that
     # somehow share a path — see ingest collision handling).
+    keeper_path = Path(keeper.filepath).resolve() if keeper is not None else None
     if path.exists() and (keeper_path is None or path.resolve() != keeper_path):
         path.unlink()
         result.files_deleted.append(str(path))
+    if keeper is not None:
+        # The keeper inherits the loser's playlist memberships (OR IGNORE for
+        # playlists both already belong to) and any ISRC the loser knew.
+        db.conn.execute(
+            "UPDATE OR IGNORE playlist_tracks SET track_id = ? WHERE track_id = ?",
+            (keeper.id, track.id),
+        )
+        db.fill_track_meta(keeper.id, isrc=track.isrc)
+        db.record_event(
+            EventKind.TRACK_REPLACED,
+            track_id=keeper.id,
+            title=track.title,
+            artist=track.artist,
+            detail=f"kept #{keeper.id} ({keeper.format or '?'}), "
+            f"removed {track.format or '?'} {track.filepath}",
+        )
     db.conn.execute("DELETE FROM tracks WHERE id = ?", (track.id,))
     db.conn.commit()

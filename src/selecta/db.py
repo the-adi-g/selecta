@@ -600,7 +600,14 @@ class Database:
         """Record that a track belongs to a playlist (idempotent).
 
         Re-adding clears any removed-from-playlist marker: the track is back.
+        A ``membership_added`` event is recorded only on actual state change
+        (new row, or a re-add after removal) — polls re-assert membership on
+        every run and must not flood the history.
         """
+        prior = self.conn.execute(
+            "SELECT removed_at FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?",
+            (playlist_id, track_id),
+        ).fetchone()
         self.conn.execute(
             """
             INSERT INTO playlist_tracks (playlist_id, track_id) VALUES (?, ?)
@@ -608,10 +615,16 @@ class Database:
             """,
             (playlist_id, track_id),
         )
+        if prior is None or prior["removed_at"] is not None:
+            self._record_membership_event(EventKind.MEMBERSHIP_ADDED, playlist_id, track_id)
         self.conn.commit()
 
     def mark_membership_removed(self, playlist_id: int, track_id: int) -> None:
         """Flag that the playlist no longer contains this track (file stays)."""
+        prior = self.conn.execute(
+            "SELECT removed_at FROM playlist_tracks WHERE playlist_id = ? AND track_id = ?",
+            (playlist_id, track_id),
+        ).fetchone()
         self.conn.execute(
             """
             UPDATE playlist_tracks SET removed_at = COALESCE(removed_at, ?)
@@ -619,7 +632,25 @@ class Database:
             """,
             (_utcnow(), playlist_id, track_id),
         )
+        if prior is not None and prior["removed_at"] is None:
+            self._record_membership_event(EventKind.MEMBERSHIP_REMOVED, playlist_id, track_id)
         self.conn.commit()
+
+    def _record_membership_event(
+        self, kind: EventKind, playlist_id: int, track_id: int
+    ) -> None:
+        track = self.get_track(track_id)
+        name_row = self.conn.execute(
+            "SELECT name, source FROM playlists WHERE id = ?", (playlist_id,)
+        ).fetchone()
+        playlist = (name_row["name"] or name_row["source"]) if name_row else str(playlist_id)
+        self.record_event(
+            kind,
+            track_id=track_id,
+            title=track.title if track else None,
+            artist=track.artist if track else None,
+            detail=playlist,
+        )
 
     def stale_memberships(self) -> list[tuple[str, Track]]:
         """(playlist name, track) pairs removed from their playlist but still local."""
