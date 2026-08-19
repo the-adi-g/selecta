@@ -155,6 +155,22 @@ def test_doctor_download_failure_degrades_to_warning(
     assert "doctor" in result.output
 
 
+def test_status_lists_not_downloaded_and_stale(env: tuple[Path, Path, list[str]]) -> None:
+    _config, data_dir, flags = env
+    db = _db(data_dir)
+    db.enqueue_raw(source_channel="cli", raw_input="Obscure - Track",
+                   status="failed", note="not found")
+    tid = db.upsert_track(content_hash="h", filepath="/a.flac", artist="Bicep", title="Glue")
+    pid = db.upsert_playlist("https://open.spotify.com/playlist/p", "Old Crate")
+    db.add_membership(pid, tid)
+    db.mark_membership_removed(pid, tid)
+    db.close()
+    result = runner.invoke(app, [*flags, "status"])
+    assert result.exit_code == 0
+    assert "Not downloaded" in result.output and "Obscure - Track" in result.output
+    assert "Removed from playlist" in result.output and "Old Crate" in result.output
+
+
 def test_run_chains_steps_on_empty_state(env: tuple[Path, Path, list[str]]) -> None:
     # Empty watchlist + empty DB: every step runs, none touches the network.
     _config, _data, flags = env

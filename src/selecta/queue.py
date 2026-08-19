@@ -133,6 +133,7 @@ def poll_playlists(
         summary.playlists += 1
         playlist_id = db.upsert_playlist(entry.source, entry.name)
         tracks: list[SpotifyTrack] = reader(entry.source, secrets)
+        matched_ids: set[int] = set()
         for st in tracks:
             result = enqueue(
                 db,
@@ -148,6 +149,13 @@ def poll_playlists(
                 summary.queued += 1
             else:
                 summary.duplicates += 1
+                if result.track_id is not None:
+                    matched_ids.add(result.track_id)
+        # Members no longer in the listing: keep the file, flag the membership
+        # so `status` can report "removed from playlist, still local".
+        for member in db.tracks_in_playlist(playlist_id):
+            if member.id not in matched_ids:
+                db.mark_membership_removed(playlist_id, member.id)
         db.mark_playlist_synced(playlist_id)
     return summary
 

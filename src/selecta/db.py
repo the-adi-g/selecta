@@ -211,6 +211,14 @@ def _m0003_queue_playlist(conn: sqlite3.Connection) -> None:
 
 
 @_migration
+def _m0005_membership_removed(conn: sqlite3.Connection) -> None:
+    # When a track disappears from its Spotify playlist we keep the local file
+    # but mark the membership, so 'status' can show "removed from playlist,
+    # still local" instead of silently drifting.
+    conn.execute("ALTER TABLE playlist_tracks ADD COLUMN removed_at TEXT")
+
+
+@_migration
 def _m0004_isrc(conn: sqlite3.Connection) -> None:
     # ISRC (from Spotify metadata) is the strongest identity for a recording;
     # dedup uses it first and falls back to normalized artist+title.
@@ -491,12 +499,49 @@ class Database:
         self.conn.commit()
 
     def add_membership(self, playlist_id: int, track_id: int) -> None:
-        """Record that a track belongs to a playlist (idempotent)."""
+        """Record that a track belongs to a playlist (idempotent).
+
+        Re-adding clears any removed-from-playlist marker: the track is back.
+        """
         self.conn.execute(
-            "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id) VALUES (?, ?)",
+            """
+            INSERT INTO playlist_tracks (playlist_id, track_id) VALUES (?, ?)
+            ON CONFLICT(playlist_id, track_id) DO UPDATE SET removed_at = NULL
+            """,
             (playlist_id, track_id),
         )
         self.conn.commit()
+
+    def mark_membership_removed(self, playlist_id: int, track_id: int) -> None:
+        """Flag that the playlist no longer contains this track (file stays)."""
+        self.conn.execute(
+            """
+            UPDATE playlist_tracks SET removed_at = COALESCE(removed_at, ?)
+            WHERE playlist_id = ? AND track_id = ?
+            """,
+            (_utcnow(), playlist_id, track_id),
+        )
+        self.conn.commit()
+
+    def stale_memberships(self) -> list[tuple[str, Track]]:
+        """(playlist name, track) pairs removed from their playlist but still local."""
+        rows = self.conn.execute(
+            """
+            SELECT p.name AS playlist_name, t.*
+            FROM playlist_tracks pt
+            JOIN playlists p ON p.id = pt.playlist_id
+            JOIN tracks t ON t.id = pt.track_id
+            WHERE pt.removed_at IS NOT NULL
+            ORDER BY p.name, t.artist, t.title
+            """
+        ).fetchall()
+        out: list[tuple[str, Track]] = []
+        for row in rows:
+            d = dict(row)
+            name = d.pop("playlist_name") or "(unnamed playlist)"
+            track = _to_track_from_dict(d)
+            out.append((name, track))
+        return out
 
     def tracks_in_playlist(self, playlist_id: int) -> list[Track]:
         rows = self.conn.execute(
@@ -616,6 +661,10 @@ class Database:
 
 def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
     return dict(row) if row is not None else None
+
+
+def _to_track_from_dict(d: dict[str, Any]) -> Track:
+    return Track(**d)
 
 
 def _to_track(row: sqlite3.Row | None) -> Track | None:

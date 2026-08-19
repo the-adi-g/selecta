@@ -244,6 +244,32 @@ def test_drain_is_idempotent(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- #
 
 
+def test_poll_marks_membership_removed_and_readded(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    tid = db.upsert_track(content_hash="h", filepath="/a.flac", artist="Bicep", title="Glue")
+    pid = db.upsert_playlist("https://open.spotify.com/playlist/p1", "Inbox")
+    db.add_membership(pid, tid)
+    entry = WatchlistEntry(source="https://open.spotify.com/playlist/p1", name="Inbox")
+
+    # Playlist no longer lists the track -> membership flagged, file untouched.
+    poll_playlists(db, [entry], Secrets(), reader=lambda _u, _s: [])
+    stale = db.stale_memberships()
+    assert [(name, t.id) for name, t in stale] == [("Inbox", tid)]
+
+    # Track comes back -> flag clears.
+    poll_playlists(
+        db, [entry], Secrets(),
+        reader=lambda _u, _s: [SpotifyTrack(artist="Bicep", title="Glue", uri=None)],
+    )
+    assert db.stale_memberships() == []
+
+
+def test_membership_removed_column_migrated() -> None:
+    db = Database.open(":memory:")
+    cols = {r["name"] for r in db.conn.execute("PRAGMA table_info(playlist_tracks)")}
+    assert "removed_at" in cols
+
+
 def test_drain_records_playlist_membership(tmp_path: Path) -> None:
     db = Database.open(":memory:")
     settings = _settings(tmp_path)

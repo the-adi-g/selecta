@@ -400,7 +400,7 @@ def _do_sync(
         entries=watchlist.entries,
         secrets=secrets,
         binary=binary,
-        output_dir=settings.library.path,
+        output_dir=app_ctx.paths.downloads_dir,
         work_dir=app_ctx.paths.data_dir,
     )
     # Ingest organizes downloads into the library (WAV→FLAC, name_format).
@@ -441,7 +441,7 @@ def _do_poll_and_drain(
             settings,
             secrets,
             binary=binary,
-            output_dir=settings.library.path,
+            output_dir=app_ctx.paths.downloads_dir,
             work_dir=app_ctx.paths.data_dir,
         )
         ingest_tracks(db, settings)
@@ -549,6 +549,25 @@ def status(ctx: typer.Context) -> None:
         active = queue_counts.get("pending", 0) + queue_counts.get("downloading", 0)
         console.print(f"Queue: {active} waiting, {queue_counts.get('done', 0)} done, "
                       f"{queue_counts.get('failed', 0)} failed.")
+
+    with _open_db(app_ctx) as db:
+        not_found = db.queue_by_status("failed")
+        stale = db.stale_memberships()
+    if not_found:
+        console.print(
+            f"\n[yellow]Not downloaded[/yellow] ({len(not_found)} — retried every run; "
+            "loosen sync settings or delete with the queue):"
+        )
+        for item in not_found:
+            console.print(f"  • {item.raw_input}" + (f"  [{item.note}]" if item.note else ""))
+    if stale:
+        console.print(
+            f"\n[yellow]Removed from playlist, still in your library[/yellow] ({len(stale)} — "
+            "delete the file if you want it gone; selecta never deletes for you):"
+        )
+        for playlist_name, track in stale:
+            who = f"{track.artist} - {track.title}" if track.artist else (track.title or "?")
+            console.print(f"  • {who}  [dim](was in: {playlist_name})[/dim]")
     if last is not None:
         console.print(
             f"Last sync: run #{last.id} — {last.added} added, {last.failed} failed "

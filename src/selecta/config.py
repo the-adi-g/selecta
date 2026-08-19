@@ -238,6 +238,12 @@ class AppPaths:
         return self.data_dir / "models"
 
     @property
+    def downloads_dir(self) -> Path:
+        """Staging area for in-flight downloads — the library only ever sees
+        finished files, moved in by ingest."""
+        return self.data_dir / "downloads"
+
+    @property
     def log_file(self) -> Path:
         return self.data_dir / "logs" / f"{APP_NAME}.log"
 
