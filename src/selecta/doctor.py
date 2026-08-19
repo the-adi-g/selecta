@@ -37,7 +37,8 @@ def _has_module(name: str) -> bool:
 
 
 def _pkg_hint() -> str:
-    return "brew install" if os.uname().sysname == "Darwin" else "sudo apt install"
+    """The install command to suggest. Debian is the assumed Linux; it is a hint."""
+    return "brew install" if sys.platform == "darwin" else "sudo apt install"
 
 
 def _writable(path: Path) -> bool:

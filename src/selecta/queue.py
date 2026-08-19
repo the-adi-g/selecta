@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from selecta.config import Secrets, Settings, WatchlistEntry
 from selecta.db import Database, Identity, QueueStatus, SourceChannel
 from selecta.library import normalize_track_key
+from selecta.naming import parse_artist_title
 from selecta.spotify import (
     PlaylistReader,
     SpotifyError,
@@ -37,16 +38,6 @@ __all__ = [
     "parse_artist_title",
     "poll_playlists",
 ]
-
-
-def parse_artist_title(raw: str) -> tuple[str | None, str | None]:
-    """Split an ``artist - title`` string; otherwise treat the whole as a title."""
-    text = raw.strip()
-    for sep in (" - ", " – ", " — "):  # hyphen + en/em dashes
-        if sep in text:
-            artist, _, title = text.partition(sep)
-            return artist.strip() or None, title.strip() or None
-    return None, text or None
 
 
 class DedupIndex:

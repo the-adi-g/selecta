@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NoReturn, Protocol
 
 from selecta import APP_NAME, install_hint
 from selecta.config import Secrets
@@ -51,6 +51,20 @@ class SpotifyTrack:
 
 # A reader turns a playlist URL + credentials into its current tracks.
 PlaylistReader = Callable[[str, Secrets], list[SpotifyTrack]]
+
+
+class _UserClient(Protocol):
+    """The slice of spotipy's client the user-data feeds actually call.
+
+    Annotating these as ``object`` forced a ``type: ignore`` at every call site;
+    naming the four methods lets the type checker do its job instead.
+    """
+
+    def next(self, result: dict[str, Any]) -> dict[str, Any] | None: ...
+    def current_user_saved_tracks(self, limit: int = ...) -> dict[str, Any]: ...
+    def current_user_top_tracks(
+        self, limit: int = ..., time_range: str = ...
+    ) -> dict[str, Any]: ...
 
 
 def _track_from_payload(track: Any) -> SpotifyTrack | None:
@@ -171,7 +185,7 @@ def read_playlist_tracks(url: str, secrets: Secrets) -> list[SpotifyTrack]:  # p
     return tracks
 
 
-def _require_user_client(secrets: Secrets, source: str) -> object:  # pragma: no cover
+def _require_user_client(secrets: Secrets, source: str) -> _UserClient:  # pragma: no cover
     """A spotipy client with *user* auth — liked/top data has no app-only path."""
     try:
         import spotipy
@@ -182,10 +196,11 @@ def _require_user_client(secrets: Secrets, source: str) -> object:  # pragma: no
         raise SpotifyError(
             f"{source} needs a Spotify user login. Run '{_AUTH_COMMAND}' to authorize."
         )
-    return spotipy.Spotify(auth=token, retries=5, backoff_factor=0.8)
+    client: _UserClient = spotipy.Spotify(auth=token, retries=5, backoff_factor=0.8)
+    return client
 
 
-def _raise_for_scope(exc: Exception, source: str, scope: str) -> None:
+def _raise_for_scope(exc: Exception, source: str, scope: str) -> NoReturn:
     """Map a 403 onto an actionable message; re-raise anything else wrapped."""
     if getattr(exc, "http_status", None) == 403:
         raise SpotifyError(
@@ -196,20 +211,29 @@ def _raise_for_scope(exc: Exception, source: str, scope: str) -> None:
     raise SpotifyError(f"Spotify API error for {source}: {exc}") from exc
 
 
+def _collect_pages(  # pragma: no cover - live network
+    client: _UserClient, first: dict[str, Any] | None, into: list[SpotifyTrack]
+) -> None:
+    """Walk a paginated listing, appending every usable track.
+
+    The 2026 API nests each row under "item"; older responses (and cached
+    fixtures) use "track". Accept both.
+    """
+    results = first
+    while results is not None:
+        for item in results.get("items", []):
+            parsed = _track_from_payload(item.get("track") or item.get("item"))
+            if parsed is not None:
+                into.append(parsed)
+        results = client.next(results) if results.get("next") else None
+
+
 def read_liked_tracks(source: str, secrets: Secrets) -> list[SpotifyTrack]:  # pragma: no cover
     """The user's Liked Songs (scope: user-library-read), fully paginated."""
     client = _require_user_client(secrets, source)
     tracks: list[SpotifyTrack] = []
     try:
-        results = client.current_user_saved_tracks(limit=50)  # type: ignore[attr-defined]
-        while results is not None:
-            for item in results.get("items", []):
-                parsed = _track_from_payload(item.get("track") or item.get("item"))
-                if parsed is not None:
-                    tracks.append(parsed)
-            results = (
-                client.next(results) if results.get("next") else None  # type: ignore[attr-defined]
-            )
+        _collect_pages(client, client.current_user_saved_tracks(limit=50), tracks)
     except SpotifyError:
         raise
     except Exception as exc:
@@ -222,9 +246,7 @@ def read_top_tracks(source: str, secrets: Secrets) -> list[SpotifyTrack]:  # pra
     client = _require_user_client(secrets, source)
     tracks: list[SpotifyTrack] = []
     try:
-        results = client.current_user_top_tracks(  # type: ignore[attr-defined]
-            limit=50, time_range="medium_term"
-        )
+        results = client.current_user_top_tracks(limit=50, time_range="medium_term")
         for item in (results or {}).get("items", []):
             # Top-tracks items are bare track objects (not nested).
             parsed = _track_from_payload(item)

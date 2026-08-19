@@ -7,7 +7,7 @@ import csv
 import io
 import logging
 import os
-import platform as _platform
+import platform
 import subprocess
 import tarfile
 import zipfile
@@ -18,7 +18,9 @@ from urllib.request import urlopen
 
 from selecta.config import Secrets, Settings, WatchlistEntry
 from selecta.db import Database, TrackStatus
+from selecta.feeds import is_downloadable_source
 from selecta.hashing import hash_bytes, hash_file, write_verified
+from selecta.library import AUDIO_SUFFIXES
 
 _log = logging.getLogger(__name__)
 
@@ -28,6 +30,8 @@ __all__ = [
     "Platform",
     "SldlError",
     "SourceResult",
+    "IndexEntry",
+    "SLDL_RELEASE",
     "SyncSummary",
     "default_runner",
     "detect_platform",
@@ -110,8 +114,8 @@ _ARCHIVE_BY_TARGET: dict[tuple[str, str], str] = {
 
 def detect_platform(system: str | None = None, machine: str | None = None) -> Platform:
     """Resolve the current OS/arch to a sockseek :class:`Platform` descriptor."""
-    sys_name = (system or _platform.system()).lower()
-    mach = (machine or _platform.machine()).lower()
+    sys_name = (system or platform.system()).lower()
+    mach = (machine or platform.machine()).lower()
     os_key = _OS_ALIASES.get(sys_name)
     arch_key = _ARCH_ALIASES.get(mach)
     if os_key is None or arch_key is None:
@@ -128,26 +132,26 @@ def detect_platform(system: str | None = None, machine: str | None = None) -> Pl
     return Platform(key=key, binary_name=binary_name, archive_ext=archive_ext)
 
 
-def sldl_asset_name(platform: Platform, release: str = SLDL_RELEASE) -> str:
+def sldl_asset_name(target: Platform, release: str = SLDL_RELEASE) -> str:
     """Release asset filename, e.g. ``sockseek_3.0.5_linux-x64.tar.gz``."""
     version = release.removeprefix("v")
-    return f"sockseek_{version}_{platform.key}{platform.archive_ext}"
+    return f"sockseek_{version}_{target.key}{target.archive_ext}"
 
 
-def sldl_asset_url(platform: Platform, release: str = SLDL_RELEASE) -> str:
+def sldl_asset_url(target: Platform, release: str = SLDL_RELEASE) -> str:
     """GitHub release download URL for the given platform's asset."""
-    return f"{_RELEASE_BASE}/{release}/{sldl_asset_name(platform, release)}"
+    return f"{_RELEASE_BASE}/{release}/{sldl_asset_name(target, release)}"
 
 
 def installed_binary_path(
-    bin_dir: Path, release: str = SLDL_RELEASE, platform: Platform | None = None
+    bin_dir: Path, release: str = SLDL_RELEASE, target: Platform | None = None
 ) -> Path:
     """Version-scoped install target, e.g. ``bin/sockseek-v3.0.5``.
 
     Scoping the filename to the release means a pin bump can never silently
     reuse a stale binary against new flags.
     """
-    plat = platform or detect_platform()
+    plat = target or detect_platform()
     suffix = ".exe" if plat.binary_name.endswith(".exe") else ""
     return bin_dir / f"sockseek-{release}{suffix}"
 
@@ -167,7 +171,7 @@ def ensure_sldl(
     bin_dir: Path,
     *,
     release: str = SLDL_RELEASE,
-    platform: Platform | None = None,
+    target_platform: Platform | None = None,
     fetch: Fetcher = _http_fetch,
     expected_sha256: str | None = None,
 ) -> Path:
@@ -176,7 +180,7 @@ def ensure_sldl(
     Idempotent: if the binary already exists it is returned without a network
     call. When ``expected_sha256`` is given, the downloaded asset is verified.
     """
-    plat = platform or detect_platform()
+    plat = target_platform or detect_platform()
     bin_dir.mkdir(parents=True, exist_ok=True)
     target = installed_binary_path(bin_dir, release, plat)
     if target.exists():
@@ -203,22 +207,22 @@ def _remove_stale_binaries(bin_dir: Path, *, keep: Path) -> None:
             candidate.unlink(missing_ok=True)
 
 
-def _install_binary(data: bytes, platform: Platform, target: Path) -> None:
+def _install_binary(data: bytes, target_platform: Platform, target: Path) -> None:
     """Extract the binary from the release archive and write it to ``target``."""
-    if platform.archive_ext == ".zip":
+    if target_platform.archive_ext == ".zip":
         with zipfile.ZipFile(io.BytesIO(data)) as zip_archive:
-            member = _find_binary_member(zip_archive, platform.binary_name)
+            member = _find_binary_member(zip_archive, target_platform.binary_name)
             write_verified(target, zip_archive.read(member))
         return
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar_archive:
         for tar_member in tar_archive.getmembers():
-            if tar_member.isfile() and _basename(tar_member.name) == platform.binary_name:
+            if tar_member.isfile() and _basename(tar_member.name) == target_platform.binary_name:
                 extracted = tar_archive.extractfile(tar_member)
                 if extracted is None:  # pragma: no cover - isfile() rules this out
                     break
                 write_verified(target, extracted.read())
                 return
-    raise SldlError(f"{platform.binary_name!r} not found in sockseek release archive")
+    raise SldlError(f"{target_platform.binary_name!r} not found in sockseek release archive")
 
 
 def _basename(member_name: str) -> str:
@@ -422,9 +426,6 @@ def parse_index(csv_text: str) -> list[IndexEntry]:
     return entries
 
 
-AUDIO_SUFFIXES = {".flac", ".mp3", ".m4a", ".mp4", ".ogg", ".oga", ".opus", ".wav", ".aiff"}
-
-
 def index_filename(source: str) -> str:
     """The sldl index file for one watchlist source.
 
@@ -511,10 +512,6 @@ def run_sync(
     work_dir = work_dir or output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
-
-    # Imported here rather than at module scope: feeds -> queue -> sync is a
-    # cycle. Hoisted out of the loop so it costs one lookup, not one per source.
-    from selecta.feeds import is_downloadable_source
 
     run_id = db.start_sync_run()
     summary = SyncSummary(run_id=run_id, added=0, failed=0)

@@ -105,7 +105,7 @@ def test_ensure_sldl_downloads_and_extracts(tmp_path: Path) -> None:
         return blob
 
     plat = detect_platform(system="Linux", machine="x86_64")
-    binary = ensure_sldl(tmp_path / "bin", platform=plat, fetch=fetch)
+    binary = ensure_sldl(tmp_path / "bin", target_platform=plat, fetch=fetch)
     assert binary.exists()
     assert binary.name == "sockseek-v3.0.5"  # version-scoped install
     assert binary.read_bytes() == b"#!/bin/true\n"
@@ -116,7 +116,7 @@ def test_ensure_sldl_downloads_and_extracts(tmp_path: Path) -> None:
 def test_ensure_sldl_extracts_from_zip_for_windows(tmp_path: Path) -> None:
     blob = _fake_zip()
     plat = detect_platform(system="Windows", machine="AMD64")
-    binary = ensure_sldl(tmp_path / "bin", platform=plat, fetch=lambda _url: blob)
+    binary = ensure_sldl(tmp_path / "bin", target_platform=plat, fetch=lambda _url: blob)
     assert binary.name == "sockseek-v3.0.5.exe"
     assert binary.read_bytes() == b"#!/bin/true\n"
 
@@ -127,7 +127,7 @@ def test_ensure_sldl_replaces_stale_binaries(tmp_path: Path) -> None:
     (bin_dir / "sldl").write_bytes(b"OLD-V2")  # pre-rename binary must not be reused
     (bin_dir / "sockseek-v3.0.0").write_bytes(b"OLD-PIN")
     plat = detect_platform(system="Linux", machine="x86_64")
-    binary = ensure_sldl(bin_dir, platform=plat, fetch=lambda _url: _fake_targz())
+    binary = ensure_sldl(bin_dir, target_platform=plat, fetch=lambda _url: _fake_targz())
     assert binary.name == "sockseek-v3.0.5"
     assert not (bin_dir / "sldl").exists()
     assert not (bin_dir / "sockseek-v3.0.0").exists()
@@ -142,8 +142,8 @@ def test_ensure_sldl_is_idempotent(tmp_path: Path) -> None:
         return blob
 
     plat = detect_platform(system="Linux", machine="x86_64")
-    ensure_sldl(tmp_path / "bin", platform=plat, fetch=fetch)
-    ensure_sldl(tmp_path / "bin", platform=plat, fetch=fetch)  # already present
+    ensure_sldl(tmp_path / "bin", target_platform=plat, fetch=fetch)
+    ensure_sldl(tmp_path / "bin", target_platform=plat, fetch=fetch)  # already present
     assert len(calls) == 1  # no second download
 
 
@@ -153,7 +153,7 @@ def test_ensure_sldl_checksum_mismatch_raises(tmp_path: Path) -> None:
     with pytest.raises(SldlError, match="checksum"):
         ensure_sldl(
             tmp_path / "bin",
-            platform=plat,
+            target_platform=plat,
             fetch=lambda _url: blob,
             expected_sha256="0" * 64,
         )
@@ -163,7 +163,10 @@ def test_ensure_sldl_checksum_match_ok(tmp_path: Path) -> None:
     blob = _fake_targz()
     plat = detect_platform(system="Linux", machine="x86_64")
     binary = ensure_sldl(
-        tmp_path / "bin", platform=plat, fetch=lambda _url: blob, expected_sha256=hash_bytes(blob)
+        tmp_path / "bin",
+        target_platform=plat,
+        fetch=lambda _url: blob,
+        expected_sha256=hash_bytes(blob),
     )
     assert binary.exists()
 

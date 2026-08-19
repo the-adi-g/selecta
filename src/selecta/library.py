@@ -18,9 +18,12 @@ from selecta.hashing import hash_file
 _log = logging.getLogger(__name__)
 
 __all__ = [
+    "AUDIO_SUFFIXES",
     "DedupResult",
     "Ingested",
     "IngestSummary",
+    "LOSSLESS_FORMATS",
+    "ReconcileResult",
     "TrackMeta",
     "Transcoder",
     "dedup",
@@ -29,8 +32,16 @@ __all__ = [
     "normalize_track_key",
     "quality_rank",
     "read_metadata",
+    "reconcile",
     "render_relative_path",
 ]
+
+# What the pipeline recognizes as audio. Both spellings of the same knowledge
+# live here — extension-with-dot for path checks, bare for the `format` column —
+# so sync and importer stop keeping a second, drifting copy.
+AUDIO_SUFFIXES = frozenset(
+    {".flac", ".mp3", ".m4a", ".mp4", ".ogg", ".oga", ".opus", ".wav", ".aiff", ".aif"}
+)
 
 # Formats that carry full audio resolution; ranked above any lossy encode.
 LOSSLESS_FORMATS = frozenset({"flac", "wav", "aiff", "aif", "alac"})

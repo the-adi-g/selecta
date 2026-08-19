@@ -17,8 +17,9 @@ _log = logging.getLogger(__name__)
 __all__ = [
     "DEFAULT_GENRE_VOCAB",
     "DEFAULT_MOOD_VOCAB",
-    "TagValues",
     "TagError",
+    "TagSummary",
+    "TagValues",
     "map_vocab",
     "tag_tracks",
     "write_tags",

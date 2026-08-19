@@ -349,17 +349,17 @@ def build_analyzer(settings: Settings, *, models_dir: Path) -> Analyzer:
     corresponding provider actually runs. A missing keyfinder-cli never sinks
     the run: key detection falls back to Essentia.
     """
-    a = settings.analysis
+    wanted = settings.analysis
     tempo: TempoProvider | None = None
     key: KeyProvider | None = None
     high_level: HighLevelProvider | None = None
 
-    if a.bpm:
+    if wanted.bpm:
         from selecta.analyze.essentia_backend import EssentiaTempo
 
         tempo = EssentiaTempo()
-    if a.key:
-        if a.key_backend == "keyfinder":
+    if wanted.key:
+        if wanted.key_backend == "keyfinder":
             from selecta.analyze.keyfinder_backend import KeyfinderCliKey
 
             keyfinder = KeyfinderCliKey()
@@ -372,12 +372,12 @@ def build_analyzer(settings: Settings, *, models_dir: Path) -> Analyzer:
                 key = _essentia_key_factory()
         else:
             key = _essentia_key_factory()
-    if a.genre or a.mood or a.energy:
+    if wanted.genre or wanted.mood or wanted.energy:
         from selecta.analyze.essentia_backend import EssentiaModels
 
         high_level = EssentiaModels(models_dir)
 
-    return Analyzer(version=a.analyzer_version, tempo=tempo, key=key, high_level=high_level)
+    return Analyzer(version=wanted.analyzer_version, tempo=tempo, key=key, high_level=high_level)
 
 
 @dataclass

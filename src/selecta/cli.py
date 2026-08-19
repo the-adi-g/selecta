@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from functools import cache
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Annotated
 
@@ -24,7 +26,7 @@ from selecta.config import (
     load_watchlist,
     resolve_paths,
 )
-from selecta.db import Database, SourceChannel, TrackStatus
+from selecta.db import Database, QueueStatus, SourceChannel, TrackStatus
 from selecta.importer import ImportSummary
 from selecta.pipeline import (
     AnalyzeStep,
@@ -63,11 +65,21 @@ class AppContext:
     verbose: bool
 
 
+# A scheduled run every few hours writes a line per track forever, so the log
+# is capped rather than left to fill the disk.
+_LOG_MAX_BYTES = 5 * 1024 * 1024
+_LOG_BACKUPS = 3
+
+
 def _configure_logging(verbose: bool, log_file: Path | None) -> None:
     handlers: list[logging.Handler] = [logging.StreamHandler()]
     if log_file is not None:
         log_file.parent.mkdir(parents=True, exist_ok=True)
-        handlers.append(logging.FileHandler(log_file))
+        handlers.append(
+            RotatingFileHandler(
+                log_file, maxBytes=_LOG_MAX_BYTES, backupCount=_LOG_BACKUPS, encoding="utf-8"
+            )
+        )
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.INFO,
         format=f"%(asctime)s {APP_NAME} %(levelname)s %(message)s",
@@ -534,6 +546,8 @@ def status(ctx: typer.Context) -> None:
         counts = db.status_counts()
         last = db.last_sync_run()
         queue_counts = db.queue_status_counts()
+        not_found = db.queue_by_status(QueueStatus.FAILED)
+        stale = db.stale_memberships()
 
     table = Table(title=f"{APP_NAME} status")
     table.add_column("State")
@@ -544,13 +558,16 @@ def status(ctx: typer.Context) -> None:
 
     queued = sum(queue_counts.values())
     if queued:
-        active = queue_counts.get("pending", 0) + queue_counts.get("downloading", 0)
-        console.print(f"Queue: {active} waiting, {queue_counts.get('done', 0)} done, "
-                      f"{queue_counts.get('failed', 0)} failed.")
+        active = (
+            queue_counts.get(QueueStatus.PENDING.value, 0)
+            + queue_counts.get(QueueStatus.DOWNLOADING.value, 0)
+        )
+        console.print(
+            f"Queue: {active} waiting, "
+            f"{queue_counts.get(QueueStatus.DONE.value, 0)} done, "
+            f"{queue_counts.get(QueueStatus.FAILED.value, 0)} failed."
+        )
 
-    with _open_db(app_ctx) as db:
-        not_found = db.queue_by_status("failed")
-        stale = db.stale_memberships()
     if not_found:
         console.print(
             f"\n[yellow]Not downloaded[/yellow] ({len(not_found)} — retried every run; "
@@ -669,11 +686,14 @@ def prune(
 
     app_ctx = _ctx(ctx)
 
+    spotify_kinds = frozenset(
+        {FeedKind.SPOTIFY_PLAYLIST, FeedKind.SPOTIFY_LIKED, FeedKind.SPOTIFY_TOP}
+    )
+
+    @cache  # the same handful of sources recurs across every candidate track
     def _is_spotify_feed(source: str) -> bool:
         feed = resolve_feed(source)
-        return feed is not None and feed.kind in (
-            FeedKind.SPOTIFY_PLAYLIST, FeedKind.SPOTIFY_LIKED, FeedKind.SPOTIFY_TOP
-        )
+        return feed is not None and feed.kind in spotify_kinds
 
     with _open_db(app_ctx) as db:
         candidates = [
