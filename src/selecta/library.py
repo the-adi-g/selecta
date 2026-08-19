@@ -220,16 +220,25 @@ def ingest_path(
     settings: Settings,
     reader: Callable[[Path], TrackMeta] = read_metadata,
     transcoder: Transcoder = ffmpeg_transcode_to_flac,
+    known_hash: str | None = None,
 ) -> Ingested:
     """Bring ``src`` into the canonical library and return its final identity.
 
     Transcodes ``.wav`` → FLAC when enabled, lays the file out under
     ``library.path`` per ``name_format``, and computes the content hash of the
     final file. Idempotent: a file already at its target location is left in place.
+
+    ``known_hash`` is ``src``'s digest if the caller already has one. It is
+    reused rather than recomputed, because hashing reads the whole file and a
+    lossless track is tens of megabytes — sync and import each hashed once to
+    register the track, and ingest hashed the very same bytes again a moment
+    later. Passing it asserts it matches ``src`` *now*; it is dropped as soon as
+    transcoding rewrites the bytes, and a move preserves them.
     """
     library_root = settings.library.path
     working = src
     transcoded = False
+    working_hash = known_hash
 
     if src.suffix.lower() == ".wav" and settings.library.transcode_wav_to_flac:
         flac_path = src.with_suffix(".flac")
@@ -237,6 +246,7 @@ def ingest_path(
         src.unlink(missing_ok=True)
         working = flac_path
         transcoded = True
+        working_hash = None  # different bytes now
 
     meta = reader(working)
     rel = render_relative_path(settings.library.name_format, meta)
@@ -247,23 +257,41 @@ def ingest_path(
     target = base.with_name(base.name + working.suffix.lower())
 
     if target.resolve() != working.resolve():
-        if target.exists() and hash_file(target) == hash_file(working):
+        if target.exists() and _same_content(target, working, working_hash):
             # Identical content already in the library — drop the duplicate source
             # and keep the canonical copy in place (idempotent re-ingest).
             working.unlink(missing_ok=True)
-        else:
-            # A *different* file already occupies this name (distinct rips that
-            # render to the same path) — disambiguate rather than overwrite it.
-            target = _free_path(target)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(working), str(target))
+            # The canonical file's bytes are the ones we just matched.
+            return Ingested(
+                path=target,
+                content_hash=working_hash or hash_file(target),
+                meta=meta,
+                transcoded=transcoded,
+            )
+        # A *different* file already occupies this name (distinct rips that
+        # render to the same path) — disambiguate rather than overwrite it.
+        target = _free_path(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(working), str(target))
 
     return Ingested(
         path=target,
-        content_hash=hash_file(target),
+        # A move preserves content, so the source's digest still describes it.
+        content_hash=working_hash or hash_file(target),
         meta=meta,
         transcoded=transcoded,
     )
+
+
+def _same_content(target: Path, working: Path, working_hash: str | None) -> bool:
+    """Whether two files hold identical bytes, hashing as little as possible.
+
+    Different sizes rule out a match without reading either file, which is the
+    common case when two distinct rips render to the same name.
+    """
+    if target.stat().st_size != working.stat().st_size:
+        return False
+    return hash_file(target) == (working_hash or hash_file(working))
 
 
 def _free_path(target: Path) -> Path:
@@ -308,8 +336,17 @@ def ingest_tracks(
         # Prefer the metadata sync already captured (from the index) over a
         # filename guess, falling back to file tags for anything missing.
         hinted = _hinted_reader(reader, track)
+        # The row's hash was computed from this very file when it was registered
+        # (by sync's index pass or by import), and nothing in the pipeline
+        # rewrites a downloaded file before ingest moves it.
         try:
-            ingested = ingest_path(src, settings=settings, reader=hinted, transcoder=transcoder)
+            ingested = ingest_path(
+                src,
+                settings=settings,
+                reader=hinted,
+                transcoder=transcoder,
+                known_hash=track.content_hash,
+            )
         except (OSError, RuntimeError) as exc:  # ffmpeg/move failures must not abort the batch
             _log.error("ingest failed for track %d (%s): %s", track.id, src, exc)
             summary.failed += 1
