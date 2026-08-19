@@ -24,6 +24,7 @@ from selecta.config import (
     load_secrets,
     load_settings,
     load_watchlist,
+    remove_watchlist_entry,
     resolve_paths,
 )
 from selecta.db import Database, QueueStatus, SourceChannel, TrackStatus
@@ -386,6 +387,64 @@ def add(
             title=f"{APP_NAME} add",
         )
     )
+
+
+@app.command()
+def unwatch(
+    ctx: typer.Context,
+    source: Annotated[
+        str, typer.Argument(help="Watched source URL/path, or the playlist's name.")
+    ],
+) -> None:
+    """Stop watching a source and mark its tracks as removed-from-playlist.
+
+    The polling loop deliberately skips feeds that fail to read (a deleted
+    Spotify playlist 404s exactly like an outage), so removing a playlist you
+    deleted upstream is an explicit act: unwatch it, then run ``prune`` if you
+    also want the local files gone.
+    """
+    from selecta.feeds import canonical_source
+
+    app_ctx = _ctx(ctx)
+    resolved = canonical_source(source)
+    watchlist = load_watchlist(app_ctx.paths.config_dir)
+    entry = next(
+        (
+            e
+            for e in watchlist.entries
+            if e.source == resolved
+            or (e.name or "").strip().lower() == source.strip().lower()
+        ),
+        None,
+    )
+    if entry is not None:
+        watchlist, _removed = remove_watchlist_entry(app_ctx.paths.config_dir, entry.source)
+        console.print(f"[green]Unwatched[/green] {entry.source} "
+                      f"({len(watchlist.entries)} source(s) left).")
+
+    with _open_db(app_ctx) as db:
+        found = db.find_playlist(entry.source if entry is not None else resolved)
+        if found is None and entry is None:
+            console.print(
+                f"[red]Unknown source:[/red] {source!r} matches nothing in the watchlist "
+                "or the database. Watched sources:"
+            )
+            for e in watchlist.entries:
+                console.print(f"  • {e.source}" + (f"  ({e.name})" if e.name else ""))
+            raise typer.Exit(code=2)
+        if found is None:
+            console.print("Never polled — no playlist memberships to mark.")
+            return
+        playlist_id, display = found
+        marked = 0
+        for track in db.tracks_in_playlist(playlist_id):
+            db.mark_membership_removed(playlist_id, track.id)
+            marked += 1
+        console.print(
+            f"Marked {marked} track(s) as removed from '{display.strip()}'. "
+            f"They stay on disk — run [bold]{APP_NAME} prune[/bold] to delete the ones "
+            "no other playlist still uses."
+        )
 
 
 @app.command()

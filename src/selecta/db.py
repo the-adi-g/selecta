@@ -761,6 +761,25 @@ class Database:
         ).fetchall()
         return [name for name in (row[0].strip() for row in rows) if name]
 
+    def find_playlist(self, ref: str) -> tuple[int, str] | None:
+        """Locate a playlist by exact source, else by unique trimmed name.
+
+        Returns ``(id, display name)`` or ``None``; ambiguous name matches
+        return ``None`` rather than guessing.
+        """
+        row = self.conn.execute(
+            "SELECT id, name, source FROM playlists WHERE source = ?", (ref,)
+        ).fetchone()
+        if row is not None:
+            return int(row["id"]), row["name"] or row["source"]
+        matches = self.conn.execute(
+            "SELECT id, name, source FROM playlists WHERE TRIM(LOWER(name)) = TRIM(LOWER(?))",
+            (ref,),
+        ).fetchall()
+        if len(matches) != 1:
+            return None
+        return int(matches[0]["id"]), matches[0]["name"] or matches[0]["source"]
+
     def mark_membership_removed(self, playlist_id: int, track_id: int) -> None:
         """Flag that the playlist no longer contains this track (file stays)."""
         prior = self.conn.execute(

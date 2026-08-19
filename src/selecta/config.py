@@ -31,6 +31,7 @@ __all__ = [
     "load_settings",
     "TaggingSettings",
     "add_watchlist_entry",
+    "remove_watchlist_entry",
     "default_config_dir",
     "default_data_dir",
     "load_watchlist",
@@ -380,6 +381,25 @@ def add_watchlist_entry(config_dir: Path, entry: WatchlistEntry) -> Watchlist:
         yaml.safe_dump(payload, sort_keys=False), encoding="utf-8"
     )
     return watchlist
+
+
+def remove_watchlist_entry(config_dir: Path, source: str) -> tuple[Watchlist, bool]:
+    """Remove the entry with ``source`` from ``watchlist.yaml``.
+
+    Returns the resulting watchlist and whether an entry was actually removed.
+    Idempotent: removing an absent source is a no-op.
+    """
+    watchlist = load_watchlist(config_dir)
+    kept = [e for e in watchlist.entries if e.source != source]
+    removed = len(kept) != len(watchlist.entries)
+    if removed:
+        watchlist = Watchlist(entries=kept)
+        config_dir.mkdir(parents=True, exist_ok=True)
+        payload = watchlist.model_dump(exclude_defaults=True)
+        (config_dir / WATCHLIST_FILENAME).write_text(
+            yaml.safe_dump(payload, sort_keys=False), encoding="utf-8"
+        )
+    return watchlist, removed
 
 
 def load_secrets(env_file: Path | None = None) -> Secrets:

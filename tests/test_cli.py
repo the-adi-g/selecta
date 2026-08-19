@@ -43,7 +43,7 @@ def test_help_lists_commands() -> None:
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
     for cmd in ("sync", "analyze", "tag", "dedup", "status", "run", "add", "guide", "history",
-                "import", "spotify-auth", "prune"):
+                "import", "spotify-auth", "prune", "unwatch"):
         assert cmd in result.output
 
 
@@ -224,3 +224,47 @@ def test_version_command() -> None:
     result = runner.invoke(app, ["version"])
     assert result.exit_code == 0
     assert APP_NAME in result.output
+
+
+def test_unwatch_removes_entry_and_marks_memberships(env: tuple[Path, Path, list[str]]) -> None:
+    config_dir, data_dir, flags = env
+    url = "https://open.spotify.com/playlist/gone123"
+    runner.invoke(app, [*flags, "add", url, "--name", "Bamboo"])
+
+    db = _db(data_dir)
+    pid = db.upsert_playlist(url, "Bamboo")
+    tid = db.upsert_track(content_hash="h", filepath="/a.flac", artist="A", title="T")
+    db.add_membership(pid, tid)
+    db.close()
+
+    result = runner.invoke(app, [*flags, "unwatch", url])
+    assert result.exit_code == 0, result.output
+    assert "Unwatched" in result.output and "Marked 1 track(s)" in result.output
+    assert url not in (config_dir / "watchlist.yaml").read_text()
+
+    check = _db(data_dir)
+    stale = check.stale_memberships()
+    assert [(name, t.id) for name, t in stale] == [("Bamboo", tid)]
+    check.close()
+
+
+def test_unwatch_by_name_matches_db_even_without_watchlist_entry(
+    env: tuple[Path, Path, list[str]],
+) -> None:
+    _config, data_dir, flags = env
+    db = _db(data_dir)
+    pid = db.upsert_playlist("https://open.spotify.com/playlist/x", "Bamboo set ")
+    tid = db.upsert_track(content_hash="h2", filepath="/b.flac", artist="A", title="T2")
+    db.add_membership(pid, tid)
+    db.close()
+
+    result = runner.invoke(app, [*flags, "unwatch", "bamboo set"])
+    assert result.exit_code == 0, result.output
+    assert "Marked 1 track(s)" in result.output
+
+
+def test_unwatch_unknown_source_exits_2(env: tuple[Path, Path, list[str]]) -> None:
+    _config, _data, flags = env
+    result = runner.invoke(app, [*flags, "unwatch", "nope"])
+    assert result.exit_code == 2
+    assert "Unknown source" in result.output
