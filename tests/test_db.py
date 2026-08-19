@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
 
-from selecta.db import Database, TrackStatus, connect, migrate
+from selecta.db import _MIGRATIONS, Database, TrackStatus, connect, migrate
 
 
 @pytest.fixture
@@ -140,8 +141,8 @@ def test_energy_scale_migration_collapses_legacy_values() -> None:
     from selecta.db import _MIGRATIONS, connect, migrate
 
     conn = connect(":memory:")
-    for fn in _MIGRATIONS[:5]:
-        fn(conn)
+    for step in _MIGRATIONS[:5]:
+        step.apply(conn)
     conn.execute("INSERT INTO tracks (content_hash, filepath, status, added_at) "
                  "VALUES ('h', '/a.flac', 'analyzed', 'now')")
     conn.execute("INSERT INTO analysis (track_id, analyzer_version, energy, analyzed_at) "
@@ -157,8 +158,8 @@ def test_channel_migration_backfills_sync() -> None:
     from selecta.db import _MIGRATIONS, connect, migrate
 
     conn = connect(":memory:")
-    for fn in _MIGRATIONS[:6]:
-        fn(conn)
+    for step in _MIGRATIONS[:6]:
+        step.apply(conn)
     conn.execute("INSERT INTO tracks (content_hash, filepath, status, added_at) "
                  "VALUES ('h', '/a.flac', 'tagged', 'now')")
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -206,7 +207,7 @@ def test_migrations_registered_in_numeric_order() -> None:
     # migration defined out of order re-runs an old step on existing DBs.
     from selecta.db import _MIGRATIONS
 
-    names = [fn.__name__ for fn in _MIGRATIONS]
+    names = [step.name for step in _MIGRATIONS]
     assert names == sorted(names), names
 
 
@@ -278,3 +279,62 @@ def test_writes_commit_immediately_outside_a_batch(tmp_path: Path) -> None:
     assert reader.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
     reader.close()
     db.close()
+
+
+# --------------------------------------------------------------------------- #
+# Migration atomicity
+# --------------------------------------------------------------------------- #
+
+
+def test_a_failing_migration_leaves_no_half_applied_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The failure this guards: a partially-applied migration, unrecoverable.
+
+    executescript() commits each statement as it goes, so a script that died
+    halfway left its earlier statements on disk while schema_version stayed
+    behind. The next run replayed the migration from the top and hit "duplicate
+    column name" — forever, with no way out but hand-editing the database.
+    """
+    import selecta.db as db_module
+
+    good = db_module._Migration(
+        name="_m9001_good", statements=("CREATE TABLE first_step (id INTEGER)",)
+    )
+    broken = db_module._Migration(
+        name="_m9002_broken",
+        statements=(
+            "ALTER TABLE first_step ADD COLUMN partly TEXT",
+            "THIS IS NOT SQL",  # fails after the column was added
+        ),
+    )
+    monkeypatch.setattr(db_module, "_MIGRATIONS", [good, broken])
+
+    path = tmp_path / "p.db"
+    conn = connect(path)
+    with pytest.raises(sqlite3.OperationalError):
+        migrate(conn)
+
+    version = conn.execute("SELECT version FROM schema_version").fetchone()[0]
+    assert version == 1, "only the migration that completed may be recorded"
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(first_step)")}
+    assert columns == {"id"}, "the failed migration's first statement was rolled back"
+    conn.close()
+
+    # And because nothing half-landed, a fixed migration applies cleanly.
+    fixed = db_module._Migration(
+        name="_m9002_broken", statements=("ALTER TABLE first_step ADD COLUMN partly TEXT",)
+    )
+    monkeypatch.setattr(db_module, "_MIGRATIONS", [good, fixed])
+    retried = connect(path)
+    assert migrate(retried) == 2
+    columns = {row[1] for row in retried.execute("PRAGMA table_info(first_step)")}
+    assert columns == {"id", "partly"}
+    retried.close()
+
+
+def test_every_migration_statement_is_a_single_statement() -> None:
+    """A multi-statement string would need executescript, which breaks atomicity."""
+    for step in _MIGRATIONS:
+        for statement in step.statements:
+            assert statement.strip().rstrip(";").count(";") == 0, (step.name, statement)

@@ -160,17 +160,37 @@ class QueueItem:
 
 # --- Migrations (append-only; index == position in this list) -----------
 
-_MIGRATIONS: list[Callable[[sqlite3.Connection], None]] = []
+# A migration is the tuple of statements it runs. They are executed one at a
+# time inside a transaction that also bumps the version, so a migration lands
+# whole or not at all. sqlite3.executescript() cannot give that guarantee: it
+# issues an implicit COMMIT first and then runs the script's statements in
+# autocommit mode, so a script failing halfway left its earlier statements
+# committed while the recorded version stayed behind — and the next run replayed
+# the migration from the top and died on "duplicate column name", for good.
+@dataclass(frozen=True)
+class _Migration:
+    """One schema step: a name for the log, and the statements it runs."""
+
+    name: str
+    statements: tuple[str, ...]
+
+    def apply(self, conn: sqlite3.Connection) -> None:
+        for statement in self.statements:
+            conn.execute(statement)
 
 
-def _migration(fn: Callable[[sqlite3.Connection], None]) -> Callable[[sqlite3.Connection], None]:
-    _MIGRATIONS.append(fn)
+_MIGRATIONS: list[_Migration] = []
+
+
+def _migration(fn: Callable[[], tuple[str, ...]]) -> Callable[[], tuple[str, ...]]:
+    """Register a migration; the function's name documents what it does."""
+    _MIGRATIONS.append(_Migration(name=fn.__name__, statements=fn()))
     return fn
 
 
 @_migration
-def _m0001_initial(conn: sqlite3.Connection) -> None:
-    conn.executescript(
+def _m0001_initial() -> tuple[str, ...]:
+    return (
         """
         CREATE TABLE tracks (
             id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -182,9 +202,10 @@ def _m0001_initial(conn: sqlite3.Connection) -> None:
             format       TEXT,
             status       TEXT    NOT NULL DEFAULT 'downloaded',
             added_at     TEXT    NOT NULL
-        );
-        CREATE INDEX idx_tracks_status ON tracks(status);
-
+        )
+        """,
+        "CREATE INDEX idx_tracks_status ON tracks(status)",
+        """
         CREATE TABLE analysis (
             track_id         INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
             bpm              REAL,
@@ -196,37 +217,40 @@ def _m0001_initial(conn: sqlite3.Connection) -> None:
             danceability     REAL,
             analyzer_version TEXT NOT NULL,
             analyzed_at      TEXT NOT NULL
-        );
-
+        )
+        """,
+        """
         CREATE TABLE playlists (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
             source      TEXT NOT NULL UNIQUE,
             name        TEXT,
             last_synced TEXT
-        );
-
+        )
+        """,
+        """
         CREATE TABLE playlist_tracks (
             playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
             track_id    INTEGER NOT NULL REFERENCES tracks(id)    ON DELETE CASCADE,
             PRIMARY KEY (playlist_id, track_id)
-        );
-
+        )
+        """,
+        """
         CREATE TABLE sync_runs (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
             started_at  TEXT NOT NULL,
             finished_at TEXT,
             added       INTEGER NOT NULL DEFAULT 0,
             failed      INTEGER NOT NULL DEFAULT 0
-        );
-        """
+        )
+        """,
     )
 
 
 @_migration
-def _m0002_queue(conn: sqlite3.Connection) -> None:
-    # The request queue. Appended as migration #2 so
-    # existing v0.1 databases upgrade by running only this step.
-    conn.executescript(
+def _m0002_queue() -> tuple[str, ...]:
+    # The request queue. Appended as migration #2 so existing v0.1 databases
+    # upgrade by running only this step.
+    return (
         """
         CREATE TABLE queue (
             id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -238,56 +262,56 @@ def _m0002_queue(conn: sqlite3.Connection) -> None:
             status          TEXT NOT NULL DEFAULT 'pending',
             requested_at    TEXT NOT NULL,
             note            TEXT
-        );
-        CREATE INDEX idx_queue_status ON queue(status);
-        """
+        )
+        """,
+        "CREATE INDEX idx_queue_status ON queue(status)",
     )
 
 
 @_migration
-def _m0003_queue_playlist(conn: sqlite3.Connection) -> None:
+def _m0003_queue_playlist() -> tuple[str, ...]:
     # Queue rows remember the playlist that requested them, so drained tracks
     # get playlist membership (used by tagging's Grouping field).
-    conn.execute("ALTER TABLE queue ADD COLUMN playlist_id INTEGER REFERENCES playlists(id)")
-
-
-@_migration
-def _m0004_isrc(conn: sqlite3.Connection) -> None:
-    # ISRC (from Spotify metadata) is the strongest identity for a recording;
-    # dedup uses it first and falls back to normalized artist+title.
-    conn.executescript(
-        """
-        ALTER TABLE tracks ADD COLUMN isrc TEXT;
-        ALTER TABLE queue  ADD COLUMN isrc TEXT;
-        CREATE INDEX idx_tracks_isrc ON tracks(isrc);
-        """
+    return (
+        "ALTER TABLE queue ADD COLUMN playlist_id INTEGER REFERENCES playlists(id)",
     )
 
 
 @_migration
-def _m0005_membership_removed(conn: sqlite3.Connection) -> None:
+def _m0004_isrc() -> tuple[str, ...]:
+    # ISRC (from Spotify metadata) is the strongest identity for a recording;
+    # dedup uses it first and falls back to normalized artist+title.
+    return (
+        "ALTER TABLE tracks ADD COLUMN isrc TEXT",
+        "ALTER TABLE queue  ADD COLUMN isrc TEXT",
+        "CREATE INDEX idx_tracks_isrc ON tracks(isrc)",
+    )
+
+
+@_migration
+def _m0005_membership_removed() -> tuple[str, ...]:
     # When a track disappears from its Spotify playlist we keep the local file
     # but mark the membership, so 'status' can show "removed from playlist,
     # still local" instead of silently drifting.
-    conn.execute("ALTER TABLE playlist_tracks ADD COLUMN removed_at TEXT")
+    return ("ALTER TABLE playlist_tracks ADD COLUMN removed_at TEXT",)
 
 
 @_migration
-def _m0006_energy_scale(conn: sqlite3.Connection) -> None:
+def _m0006_energy_scale() -> tuple[str, ...]:
     # Energy moved from a 1-10 to a 1-5 scale (it IS the star rating now).
-    conn.execute(
-        "UPDATE analysis SET energy = (energy + 1) / 2 WHERE energy IS NOT NULL AND energy > 5"
+    return (
+        "UPDATE analysis SET energy = (energy + 1) / 2"
+        " WHERE energy IS NOT NULL AND energy > 5",
     )
 
 
 @_migration
-def _m0007_channel_and_events(conn: sqlite3.Connection) -> None:
+def _m0007_channel_and_events() -> tuple[str, ...]:
     # Track provenance (sync vs import) + an append-only history log. No FK on
     # events.track_id: history must outlive the tracks it describes.
-    conn.executescript(
+    return (
+        "ALTER TABLE tracks ADD COLUMN channel TEXT NOT NULL DEFAULT 'sync'",
         """
-        ALTER TABLE tracks ADD COLUMN channel TEXT NOT NULL DEFAULT 'sync';
-
         CREATE TABLE events (
             id       INTEGER PRIMARY KEY AUTOINCREMENT,
             at       TEXT NOT NULL,
@@ -296,9 +320,9 @@ def _m0007_channel_and_events(conn: sqlite3.Connection) -> None:
             title    TEXT,
             artist   TEXT,
             detail   TEXT
-        );
-        CREATE INDEX idx_events_at ON events(at);
-        """
+        )
+        """,
+        "CREATE INDEX idx_events_at ON events(at)",
     )
 
 
@@ -350,15 +374,31 @@ def _set_version(conn: sqlite3.Connection, version: int) -> None:
 
 
 def migrate(conn: sqlite3.Connection) -> int:
-    """Apply any pending migrations in order. Returns the resulting version."""
+    """Apply any pending migrations in order. Returns the resulting version.
+
+    Each migration and its version bump share one transaction: if any statement
+    fails, that migration is rolled back whole and the recorded version still
+    describes the schema on disk, so the next run retries it cleanly.
+    """
     current = _current_version(conn)
+    conn.commit()  # the version table's own creation, before any migration runs
     if current < len(_MIGRATIONS):
         _log.info("migrating database schema v%d -> v%d", current, len(_MIGRATIONS))
     for index in range(current, len(_MIGRATIONS)):
-        _log.debug("applying migration %s", _MIGRATIONS[index].__name__)
-        _MIGRATIONS[index](conn)
-        _set_version(conn, index + 1)
-    conn.commit()
+        step = _MIGRATIONS[index]
+        _log.debug("applying migration %s", step.name)
+        try:
+            # Explicit BEGIN: sqlite3 only opens an implicit transaction for DML,
+            # so the DDL below (every CREATE/ALTER) would otherwise run in
+            # autocommit and be impossible to roll back.
+            conn.execute("BEGIN")
+            step.apply(conn)
+            _set_version(conn, index + 1)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            _log.error("migration %s failed; schema left at v%d", step.name, index)
+            raise
     return len(_MIGRATIONS)
 
 
