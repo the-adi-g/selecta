@@ -34,6 +34,7 @@ __all__ = [
     "download_source",
     "ensure_sldl",
     "installed_binary_path",
+    "index_filename",
     "parse_index",
     "render_invocation",
     "sldl_asset_name",
@@ -425,6 +426,18 @@ def parse_index(csv_text: str) -> list[IndexEntry]:
 AUDIO_SUFFIXES = {".flac", ".mp3", ".m4a", ".mp4", ".ogg", ".oga", ".opus", ".wav", ".aiff"}
 
 
+def index_filename(source: str) -> str:
+    """The sldl index file for one watchlist source.
+
+    Keyed by a digest of the source rather than its position in the watchlist:
+    a positional name (``_index_0.csv``) is reassigned to a different playlist
+    the moment the user reorders watchlist.yaml, and download_source would then
+    parse the previous owner's rows and record their tracks as members of the
+    new playlist. The digest makes the name follow the source instead.
+    """
+    return f"_index_{hash_bytes(source.encode('utf-8'))[:16]}.csv"
+
+
 def _resolve_index_path(raw: str, *, index_path: Path, output_dir: Path) -> Path | None:
     """Resolve an index row's filepath to something that exists on disk.
 
@@ -500,14 +513,16 @@ def run_sync(
     output_dir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
 
+    # Imported here rather than at module scope: feeds -> queue -> sync is a
+    # cycle. Hoisted out of the loop so it costs one lookup, not one per source.
+    from selecta.feeds import is_downloadable_source
+
     run_id = db.start_sync_run()
     summary = SyncSummary(run_id=run_id, added=0, failed=0)
 
-    for i, entry in enumerate(entries):
+    for entry in entries:
         # Poll-only feeds (local .txt lists, spotify:liked/top) never reach
         # sockseek — their tracks are enqueued line-by-line by the poll.
-        from selecta.feeds import is_downloadable_source
-
         if not is_downloadable_source(entry.source):
             _log.debug("sync: %s is a poll-only feed, skipping sockseek", entry.source)
             continue
@@ -519,7 +534,7 @@ def run_sync(
             secrets=secrets,
             binary=binary,
             output_dir=output_dir,
-            index_path=work_dir / f"_index_{i}.csv",
+            index_path=work_dir / index_filename(entry.source),
             runner=runner,
         )
         summary.per_source.append(result)
