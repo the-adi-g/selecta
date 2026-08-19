@@ -11,7 +11,16 @@ from urllib.parse import urlencode
 
 from selecta.config import Secrets
 
-__all__ = ["AuthError", "REDIRECT_URI", "SCOPES", "build_authorize_url", "run_auth_flow"]
+__all__ = [
+    "AuthError",
+    "REDIRECT_PORT",
+    "REDIRECT_URI",
+    "SCOPES",
+    "build_authorize_url",
+    "exchange_code",
+    "run_auth_flow",
+    "wait_for_code",
+]
 
 REDIRECT_PORT = 48721
 # Must match the redirect URI whitelisted in the Spotify app settings exactly.
@@ -46,8 +55,10 @@ def build_authorize_url(client_id: str, state: str) -> str:
     return f"https://accounts.spotify.com/authorize?{query}"
 
 
-def wait_for_code(expected_state: str, *, timeout: float = 300.0) -> tuple[str, str]:
-    # pragma: no cover — real localhost server; the flow is tested via fakes.
+def wait_for_code(  # pragma: no cover - real localhost server; tested via fakes
+    expected_state: str, *, timeout: float = 300.0
+) -> tuple[str, str]:
+    """Serve one loopback request and return the ``(code, state)`` it carried."""
     import errno
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from urllib.parse import parse_qs, urlparse
@@ -89,8 +100,10 @@ def wait_for_code(expected_state: str, *, timeout: float = 300.0) -> tuple[str, 
     return captured["code"], captured.get("state", "")
 
 
-def exchange_code(code: str, secrets: Secrets) -> dict[str, Any]:
-    # pragma: no cover — live network; mirrors spotify._user_access_token.
+def exchange_code(  # pragma: no cover - live network
+    code: str, secrets: Secrets
+) -> dict[str, Any]:
+    """Trade an authorization code for a token payload (mirrors the refresh grant)."""
     import base64
     import json
     from urllib.request import Request, urlopen
@@ -137,7 +150,7 @@ def run_auth_flow(
     state = pysecrets.token_urlsafe(16)
     opener(build_authorize_url(secrets.spotify_client_id, state))
     code, returned_state = code_waiter(state)
-    if returned_state != state:
+    if not pysecrets.compare_digest(returned_state, state):
         raise AuthError("State mismatch in the Spotify callback — try again.")
     payload = exchanger(code, secrets)
     refresh_token = payload.get("refresh_token")

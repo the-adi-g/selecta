@@ -7,9 +7,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from selecta.config import Secrets, Settings, WatchlistEntry
-from selecta.db import Database, QueueStatus, SourceChannel, TrackStatus
+from selecta.db import Database, Identity, QueueStatus, SourceChannel, TrackStatus
+from selecta.library import normalize_track_key
 from selecta.queue import (
+    DedupIndex,
     drain_queue,
     enqueue,
     parse_artist_title,
@@ -301,3 +305,97 @@ def test_queue_table_added_by_migration() -> None:
         for r in db.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
     assert "queue" in tables
+
+
+# --------------------------------------------------------------------------- #
+# DedupIndex: the pre-search lookup, and that a poll builds it once
+# --------------------------------------------------------------------------- #
+
+
+def test_dedup_index_matches_isrc_before_title() -> None:
+    db = Database.open(":memory:")
+    by_isrc = db.upsert_track(
+        content_hash="a", filepath="/a.flac", artist="Bicep", title="Glue", isrc="GB1"
+    )
+    db.upsert_track(content_hash="b", filepath="/b.flac", artist="Other", title="Song")
+
+    index = DedupIndex(db)
+    assert index.find_track("GB1", normalize_track_key("Anything", "Else")) == by_isrc
+    assert index.find_track(None, normalize_track_key("bicep", "glue")) == by_isrc
+    assert index.find_track("GB-NOPE", normalize_track_key("nobody", "nothing")) is None
+
+
+def test_dedup_index_ignores_finished_queue_rows() -> None:
+    db = Database.open(":memory:")
+    live = db.enqueue_raw(
+        source_channel=SourceChannel.CLI, raw_input="A - B",
+        resolved_artist="A", resolved_title="B",
+    )
+    done = db.enqueue_raw(
+        source_channel=SourceChannel.CLI, raw_input="C - D",
+        resolved_artist="C", resolved_title="D",
+    )
+    db.set_queue_status(done, QueueStatus.DONE)
+
+    index = DedupIndex(db)
+    assert index.find_queued(None, normalize_track_key("A", "B")) == live
+    # A finished request is not in flight, so it must not block a re-request.
+    assert index.find_queued(None, normalize_track_key("C", "D")) is None
+
+
+def test_dedup_index_sees_rows_added_during_a_poll() -> None:
+    """Two identical tracks in one playlist must not both be queued."""
+    db = Database.open(":memory:")
+    index = DedupIndex(db)
+    first = enqueue(db, "Bicep - Glue", index=index)
+    second = enqueue(db, "bicep - glue", index=index)
+    assert first.outcome == "queued"
+    assert second.outcome == "duplicate" and second.queue_id == first.queue_id
+
+
+def test_enqueue_without_an_index_still_dedups() -> None:
+    """The single-shot CLI path builds a throwaway index; behavior is unchanged."""
+    db = Database.open(":memory:")
+    db.upsert_track(content_hash="a", filepath="/a.flac", artist="Bicep", title="Glue")
+    assert enqueue(db, "Bicep - Glue").outcome == "duplicate"
+
+
+def test_poll_scans_the_library_once_regardless_of_playlist_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The regression guard: dedup must not re-scan per candidate track.
+
+    This used to be O(playlist x library) — one full table load and a fresh
+    normalization of every artist+title for each track in the feed.
+    """
+    db = Database.open(":memory:")
+    for n in range(20):
+        db.upsert_track(
+            content_hash=f"h{n}", filepath=f"/{n}.flac", artist=f"Artist {n}", title="Song"
+        )
+
+    scans = {"tracks": 0, "queue": 0}
+    real_tracks = Database.track_identities
+    real_queue = Database.active_queue_identities
+
+    def counted_tracks(self: Database) -> list[Identity]:
+        scans["tracks"] += 1
+        return real_tracks(self)
+
+    def counted_queue(self: Database) -> list[Identity]:
+        scans["queue"] += 1
+        return real_queue(self)
+
+    monkeypatch.setattr(Database, "track_identities", counted_tracks)
+    monkeypatch.setattr(Database, "active_queue_identities", counted_queue)
+
+    listing = [SpotifyTrack(artist=f"New {n}", title=f"Title {n}") for n in range(50)]
+
+    def reader(_url: str, _secrets: Secrets) -> list[SpotifyTrack]:
+        return listing
+
+    entries = [WatchlistEntry(source="https://open.spotify.com/playlist/xyz")]
+    summary = poll_playlists(db, entries, Secrets(), reader=reader)
+
+    assert summary.queued == 50
+    assert scans == {"tracks": 1, "queue": 1}, "dedup must snapshot once per poll"

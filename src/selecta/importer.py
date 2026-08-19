@@ -13,6 +13,7 @@ from selecta.config import Settings
 from selecta.db import Database, SourceChannel, TrackStatus
 from selecta.hashing import hash_file
 from selecta.library import (
+    AUDIO_SUFFIXES,
     IngestSummary,
     TrackMeta,
     Transcoder,
@@ -20,7 +21,6 @@ from selecta.library import (
     ingest_tracks,
     read_metadata,
 )
-from selecta.sync import AUDIO_SUFFIXES
 
 _log = logging.getLogger(__name__)
 

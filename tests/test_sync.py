@@ -20,6 +20,7 @@ from selecta.sync import (
     SldlError,
     detect_platform,
     ensure_sldl,
+    index_filename,
     parse_index,
     render_invocation,
     run_sync,
@@ -104,7 +105,7 @@ def test_ensure_sldl_downloads_and_extracts(tmp_path: Path) -> None:
         return blob
 
     plat = detect_platform(system="Linux", machine="x86_64")
-    binary = ensure_sldl(tmp_path / "bin", platform=plat, fetch=fetch)
+    binary = ensure_sldl(tmp_path / "bin", target_platform=plat, fetch=fetch)
     assert binary.exists()
     assert binary.name == "sockseek-v3.0.5"  # version-scoped install
     assert binary.read_bytes() == b"#!/bin/true\n"
@@ -115,7 +116,7 @@ def test_ensure_sldl_downloads_and_extracts(tmp_path: Path) -> None:
 def test_ensure_sldl_extracts_from_zip_for_windows(tmp_path: Path) -> None:
     blob = _fake_zip()
     plat = detect_platform(system="Windows", machine="AMD64")
-    binary = ensure_sldl(tmp_path / "bin", platform=plat, fetch=lambda _url: blob)
+    binary = ensure_sldl(tmp_path / "bin", target_platform=plat, fetch=lambda _url: blob)
     assert binary.name == "sockseek-v3.0.5.exe"
     assert binary.read_bytes() == b"#!/bin/true\n"
 
@@ -126,7 +127,7 @@ def test_ensure_sldl_replaces_stale_binaries(tmp_path: Path) -> None:
     (bin_dir / "sldl").write_bytes(b"OLD-V2")  # pre-rename binary must not be reused
     (bin_dir / "sockseek-v3.0.0").write_bytes(b"OLD-PIN")
     plat = detect_platform(system="Linux", machine="x86_64")
-    binary = ensure_sldl(bin_dir, platform=plat, fetch=lambda _url: _fake_targz())
+    binary = ensure_sldl(bin_dir, target_platform=plat, fetch=lambda _url: _fake_targz())
     assert binary.name == "sockseek-v3.0.5"
     assert not (bin_dir / "sldl").exists()
     assert not (bin_dir / "sockseek-v3.0.0").exists()
@@ -141,8 +142,8 @@ def test_ensure_sldl_is_idempotent(tmp_path: Path) -> None:
         return blob
 
     plat = detect_platform(system="Linux", machine="x86_64")
-    ensure_sldl(tmp_path / "bin", platform=plat, fetch=fetch)
-    ensure_sldl(tmp_path / "bin", platform=plat, fetch=fetch)  # already present
+    ensure_sldl(tmp_path / "bin", target_platform=plat, fetch=fetch)
+    ensure_sldl(tmp_path / "bin", target_platform=plat, fetch=fetch)  # already present
     assert len(calls) == 1  # no second download
 
 
@@ -152,7 +153,7 @@ def test_ensure_sldl_checksum_mismatch_raises(tmp_path: Path) -> None:
     with pytest.raises(SldlError, match="checksum"):
         ensure_sldl(
             tmp_path / "bin",
-            platform=plat,
+            target_platform=plat,
             fetch=lambda _url: blob,
             expected_sha256="0" * 64,
         )
@@ -162,7 +163,10 @@ def test_ensure_sldl_checksum_match_ok(tmp_path: Path) -> None:
     blob = _fake_targz()
     plat = detect_platform(system="Linux", machine="x86_64")
     binary = ensure_sldl(
-        tmp_path / "bin", platform=plat, fetch=lambda _url: blob, expected_sha256=hash_bytes(blob)
+        tmp_path / "bin",
+        target_platform=plat,
+        fetch=lambda _url: blob,
+        expected_sha256=hash_bytes(blob),
     )
     assert binary.exists()
 
@@ -567,3 +571,49 @@ def test_run_sync_records_membership(tmp_path: Path) -> None:
     )
     playlist_id = db.upsert_playlist("spotify://p1")
     assert len(db.tracks_in_playlist(playlist_id)) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Index files follow the source, not its position in the watchlist
+# --------------------------------------------------------------------------- #
+
+
+def test_index_filename_is_stable_and_distinct() -> None:
+    a = "https://open.spotify.com/playlist/aaa"
+    b = "https://open.spotify.com/playlist/bbb"
+    assert index_filename(a) == index_filename(a)  # stable across runs
+    assert index_filename(a) != index_filename(b)
+    assert index_filename(a).endswith(".csv")
+
+
+def test_reordering_the_watchlist_does_not_reuse_another_sources_index(
+    tmp_path: Path,
+) -> None:
+    """The bug this guards: positional names (_index_0.csv) get reassigned.
+
+    With a positional name, swapping two watchlist entries hands playlist B the
+    index sockseek wrote for playlist A, and A's still-present downloads get
+    recorded as members of B.
+    """
+    first = WatchlistEntry(source="https://open.spotify.com/playlist/aaa")
+    second = WatchlistEntry(source="https://open.spotify.com/playlist/bbb")
+
+    seen: list[Path] = []
+
+    def spy_runner(argv: list[str], *, cwd: Path | None = None) -> int:
+        seen.append(Path(argv[argv.index("--index-path") + 1]))
+        return 0
+
+    db = Database.open(":memory:")
+    settings = Settings.model_validate({"library": {"path": str(tmp_path / "lib")}})
+    common = dict(
+        settings=settings, secrets=Secrets(), binary=tmp_path / "sockseek",
+        output_dir=tmp_path / "dl", work_dir=tmp_path / "work", runner=spy_runner,
+    )
+    run_sync(db, entries=[first, second], **common)  # type: ignore[arg-type]
+    run_sync(db, entries=[second, first], **common)  # type: ignore[arg-type]
+
+    # Each source kept its own index file across the reorder.
+    assert seen[0] == seen[3], "first source must keep its index after reordering"
+    assert seen[1] == seen[2], "second source must keep its index after reordering"
+    assert seen[0] != seen[1]

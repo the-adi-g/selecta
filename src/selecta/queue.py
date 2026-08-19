@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from selecta.config import Secrets, Settings, WatchlistEntry
-from selecta.db import Database, QueueStatus, SourceChannel
+from selecta.db import Database, Identity, QueueStatus, SourceChannel
 from selecta.library import normalize_track_key
+from selecta.naming import parse_artist_title
 from selecta.spotify import (
     PlaylistReader,
     SpotifyError,
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 __all__ = [
+    "DedupIndex",
     "DrainSummary",
     "EnqueueResult",
     "PollSummary",
@@ -38,14 +40,79 @@ __all__ = [
 ]
 
 
-def parse_artist_title(raw: str) -> tuple[str | None, str | None]:
-    """Split an ``artist - title`` string; otherwise treat the whole as a title."""
-    text = raw.strip()
-    for sep in (" - ", " – ", " — "):  # hyphen + en/em dashes
-        if sep in text:
-            artist, _, title = text.partition(sep)
-            return artist.strip() or None, title.strip() or None
-    return None, text or None
+class DedupIndex:
+    """Pre-search identity lookup over the library and the in-flight queue.
+
+    Identity is the ISRC when we have one (the strongest key for a recording),
+    falling back to the normalized artist+title. Built once and updated as rows
+    are inserted, because the alternative — re-reading every track and
+    re-normalizing its artist/title for *each* candidate — made a poll cost
+    O(playlist x library): a 344-track playlist against a 300-track library ran
+    ~100k key normalizations and 344 full table scans.
+    """
+
+    def __init__(self, db: Database) -> None:
+        self._track_by_isrc: dict[str, int] = {}
+        self._track_by_key: dict[str, int] = {}
+        self._queued_by_isrc: dict[str, int] = {}
+        self._queued_by_key: dict[str, int] = {}
+        for identity in db.track_identities():
+            self._remember(self._track_by_isrc, self._track_by_key, identity)
+        for identity in db.active_queue_identities():
+            self._remember(self._queued_by_isrc, self._queued_by_key, identity)
+
+    @staticmethod
+    def _remember(
+        by_isrc: dict[str, int], by_key: dict[str, int], identity: Identity
+    ) -> None:
+        # First writer wins, matching the old linear scan's "first match" answer.
+        if identity.isrc:
+            by_isrc.setdefault(identity.isrc, identity.id)
+        if identity.artist or identity.title:
+            by_key.setdefault(
+                normalize_track_key(identity.artist, identity.title), identity.id
+            )
+
+    def find_track(self, isrc: str | None, key: str | None) -> int | None:
+        """The id of an existing track for this recording, if we have one."""
+        return self._lookup(self._track_by_isrc, self._track_by_key, isrc, key)
+
+    def knows_isrc(self, isrc: str) -> bool:
+        """Whether some track already carries this ISRC (so no backfill is due)."""
+        return isrc in self._track_by_isrc
+
+    def find_queued(self, isrc: str | None, key: str | None) -> int | None:
+        """The id of an in-flight queue row for this recording, if there is one."""
+        return self._lookup(self._queued_by_isrc, self._queued_by_key, isrc, key)
+
+    @staticmethod
+    def _lookup(
+        by_isrc: dict[str, int], by_key: dict[str, int], isrc: str | None, key: str | None
+    ) -> int | None:
+        if isrc is not None and isrc in by_isrc:
+            return by_isrc[isrc]
+        if key is not None and key in by_key:
+            return by_key[key]
+        return None
+
+    def add_track(self, track_id: int, isrc: str | None, key: str | None) -> None:
+        self._record(self._track_by_isrc, self._track_by_key, track_id, isrc, key)
+
+    def add_queued(self, queue_id: int, isrc: str | None, key: str | None) -> None:
+        self._record(self._queued_by_isrc, self._queued_by_key, queue_id, isrc, key)
+
+    @staticmethod
+    def _record(
+        by_isrc: dict[str, int],
+        by_key: dict[str, int],
+        row_id: int,
+        isrc: str | None,
+        key: str | None,
+    ) -> None:
+        if isrc:
+            by_isrc.setdefault(isrc, row_id)
+        if key:
+            by_key.setdefault(key, row_id)
 
 
 @dataclass(frozen=True)
@@ -65,6 +132,7 @@ def enqueue(
     resolved_title: str | None = None,
     spotify_uri: str | None = None,
     isrc: str | None = None,
+    index: DedupIndex | None = None,
 ) -> EnqueueResult:
     """Add a request to the queue unless it's already a track or in flight.
 
@@ -72,6 +140,11 @@ def enqueue(
     for a recording), falling back to the normalized artist+title. A match
     skips the search — and if it matched an existing track and ``playlist_id``
     is given, membership is recorded (plus the ISRC backfilled).
+
+    Callers enqueueing many requests (a playlist poll) should build one
+    :class:`DedupIndex` and pass it in; it is kept up to date as rows are added.
+    Omitting it builds a throwaway index, which is the right cost for the
+    single-shot CLI path.
     """
     if spotify_uri is None and is_spotify_ref(raw_input):
         spotify_uri = raw_input
@@ -85,22 +158,22 @@ def enqueue(
     )
 
     if isrc is not None or key is not None:
-        for track in db.all_tracks():
-            matched = (isrc is not None and track.isrc == isrc) or (
-                key is not None and normalize_track_key(track.artist, track.title) == key
-            )
-            if matched:
-                if playlist_id is not None:
-                    db.add_membership(playlist_id, track.id)
-                if isrc is not None and track.isrc is None:
-                    db.fill_track_meta(track.id, isrc=isrc)
-                return EnqueueResult("duplicate", track_id=track.id)
-        for item in db.active_queue_items():
-            if (isrc is not None and item.isrc == isrc) or (
-                key is not None
-                and normalize_track_key(item.resolved_artist, item.resolved_title) == key
-            ):
-                return EnqueueResult("duplicate", queue_id=item.id)
+        if index is None:
+            index = DedupIndex(db)
+        track_id = index.find_track(isrc, key)
+        if track_id is not None:
+            if playlist_id is not None:
+                db.add_membership(playlist_id, track_id)
+            if isrc is not None and not index.knows_isrc(isrc):
+                # Matched on artist+title, and no track carries this ISRC yet:
+                # backfill it (COALESCE, so an existing value is safe) and teach
+                # the index, so later candidates match on the stronger key.
+                db.fill_track_meta(track_id, isrc=isrc)
+                index.add_track(track_id, isrc, None)
+            return EnqueueResult("duplicate", track_id=track_id)
+        queued_id = index.find_queued(isrc, key)
+        if queued_id is not None:
+            return EnqueueResult("duplicate", queue_id=queued_id)
 
     queue_id = db.enqueue_raw(
         source_channel=channel,
@@ -111,6 +184,8 @@ def enqueue(
         playlist_id=playlist_id,
         isrc=isrc,
     )
+    if index is not None:
+        index.add_queued(queue_id, isrc, key)
     return EnqueueResult("queued", queue_id=queue_id)
 
 
@@ -143,6 +218,9 @@ def poll_playlists(
     if resolver is None:
         resolver = partial(resolve_feed, playlist_reader=reader)
     summary = PollSummary()
+    # One index for the whole poll: every feed's tracks dedup against the same
+    # snapshot, and newly-queued rows are folded in as we go.
+    index = DedupIndex(db)
     for entry in entries:
         feed = resolver(entry.source)
         if feed is None:
@@ -157,33 +235,41 @@ def poll_playlists(
         _log.info("polled %s: %d track(s) listed", feed.source, len(tracks))
         playlist_id = db.upsert_playlist(feed.source, entry.name or feed.default_name)
         matched_ids: set[int] = set()
-        for st in tracks:
-            result = enqueue(
-                db,
-                raw_input=f"{st.artist} - {st.title}" if st.artist else st.title,
-                channel=feed.channel,
-                playlist_id=playlist_id,
-                resolved_artist=st.artist or None,
-                resolved_title=st.title,
-                spotify_uri=st.uri,
-                isrc=st.isrc,
-            )
-            if result.outcome == "queued":
-                summary.queued += 1
-            else:
-                summary.duplicates += 1
-                if result.track_id is not None:
-                    matched_ids.add(result.track_id)
-        # Members no longer in the listing: keep the file, flag the membership
-        # so `status` can report "removed from playlist, still local".
-        for member in db.tracks_in_playlist(playlist_id):
-            if member.id not in matched_ids:
-                _log.info(
-                    "poll: %s - %s no longer in %s; marking membership removed",
-                    member.artist, member.title, feed.source,
+        # One transaction per feed: queue rows and membership flags are all
+        # re-derived from the same listing if this batch is rolled back.
+        with db.batch():
+            for spotify_track in tracks:
+                result = enqueue(
+                    db,
+                    raw_input=(
+                        f"{spotify_track.artist} - {spotify_track.title}"
+                        if spotify_track.artist
+                        else spotify_track.title
+                    ),
+                    channel=feed.channel,
+                    playlist_id=playlist_id,
+                    resolved_artist=spotify_track.artist or None,
+                    resolved_title=spotify_track.title,
+                    spotify_uri=spotify_track.uri,
+                    isrc=spotify_track.isrc,
+                    index=index,
                 )
-                db.mark_membership_removed(playlist_id, member.id)
-        db.mark_playlist_synced(playlist_id)
+                if result.outcome == "queued":
+                    summary.queued += 1
+                else:
+                    summary.duplicates += 1
+                    if result.track_id is not None:
+                        matched_ids.add(result.track_id)
+            # Members no longer in the listing: keep the file, flag the membership
+            # so `status` can report "removed from playlist, still local".
+            for member in db.tracks_in_playlist(playlist_id):
+                if member.id not in matched_ids:
+                    _log.info(
+                        "poll: %s - %s no longer in %s; marking membership removed",
+                        member.artist, member.title, feed.source,
+                    )
+                    db.mark_membership_removed(playlist_id, member.id)
+            db.mark_playlist_synced(playlist_id)
     return summary
 
 

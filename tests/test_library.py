@@ -416,3 +416,99 @@ def test_real_ffmpeg_transcode_produces_flac(tmp_path: Path) -> None:
     # The FLAC must be readable and carry the audio.
     data, rate = sf.read(flac)
     assert rate == sr and len(data) == sr
+
+
+# --------------------------------------------------------------------------- #
+# Ingest hashes each file once
+# --------------------------------------------------------------------------- #
+
+
+def _counting_hash(counter: dict[str, int]):
+    """Wrap hash_file so tests can assert on how many whole-file reads happen."""
+    import selecta.library as library_module
+
+    real = library_module.hash_file
+
+    def counted(path):
+        counter["reads"] = counter.get("reads", 0) + 1
+        return real(path)
+
+    return counted
+
+
+def test_ingest_reuses_a_known_hash_instead_of_rereading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = tmp_path / "in" / "Bicep - Glue.flac"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"audio-bytes")
+    settings = _settings(tmp_path)
+
+    counter: dict[str, int] = {}
+    monkeypatch.setattr("selecta.library.hash_file", _counting_hash(counter))
+
+    known = hash_file(src)
+    ingested = ingest_path(src, settings=settings, reader=lambda _p: TrackMeta(
+        artist="Bicep", title="Glue"), known_hash=known)
+
+    assert ingested.content_hash == known
+    assert ingested.path.read_bytes() == b"audio-bytes"
+    assert counter.get("reads", 0) == 0, "a move preserves content; no rehash needed"
+
+
+def test_ingest_without_a_known_hash_still_hashes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = tmp_path / "in" / "Bicep - Glue.flac"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"audio-bytes")
+
+    counter: dict[str, int] = {}
+    monkeypatch.setattr("selecta.library.hash_file", _counting_hash(counter))
+    ingested = ingest_path(
+        src, settings=_settings(tmp_path), reader=lambda _p: TrackMeta(artist="A", title="B")
+    )
+    assert ingested.content_hash == hash_file(ingested.path)
+    assert counter.get("reads", 0) == 1
+
+
+def test_ingest_differing_sizes_short_circuit_without_hashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two distinct rips rendering to the same name must not both be read."""
+    settings = _settings(tmp_path)
+    reader = lambda _p: TrackMeta(artist="Bicep", title="Glue")  # noqa: E731
+
+    first = tmp_path / "in" / "a.flac"
+    first.parent.mkdir(parents=True)
+    first.write_bytes(b"short")
+    ingest_path(first, settings=settings, reader=reader)
+
+    second = tmp_path / "in" / "b.flac"
+    second.write_bytes(b"a much longer set of bytes")
+
+    counter: dict[str, int] = {}
+    monkeypatch.setattr("selecta.library.hash_file", _counting_hash(counter))
+    result = ingest_path(second, settings=settings, reader=reader, known_hash=hash_file(second))
+
+    # Sizes differ, so neither file is read to know they are not the same track.
+    assert counter.get("reads", 0) == 0
+    assert result.path.name == "Bicep - Glue (2).flac"
+
+
+def test_reingesting_identical_content_drops_the_duplicate(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    reader = lambda _p: TrackMeta(artist="Bicep", title="Glue")  # noqa: E731
+
+    first = tmp_path / "in" / "a.flac"
+    first.parent.mkdir(parents=True)
+    first.write_bytes(b"identical")
+    canonical = ingest_path(first, settings=settings, reader=reader)
+
+    second = tmp_path / "in" / "b.flac"
+    second.write_bytes(b"identical")
+    again = ingest_path(second, settings=settings, reader=reader, known_hash=hash_file(second))
+
+    assert again.path == canonical.path
+    assert again.content_hash == canonical.content_hash
+    assert not second.exists(), "the duplicate source is removed"

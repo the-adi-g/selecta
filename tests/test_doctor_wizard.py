@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from selecta.config import Settings, load_secrets, load_settings, resolve_paths
+import pytest
+
+from selecta.config import AppPaths, Settings, load_secrets, load_settings, resolve_paths
 from selecta.doctor import all_required_ok, run_checks
 from selecta.wizard import WizardIO, run_wizard
 
@@ -234,3 +236,96 @@ def test_wizard_skips_offer_when_keyfinder_present(tmp_path: Path) -> None:
     run_wizard(
         paths, io, which=lambda _n: "/usr/bin/keyfinder-cli", install_keyfinder=unexpected
     )
+
+
+# --------------------------------------------------------------------------- #
+# Generated files survive awkward user input
+# --------------------------------------------------------------------------- #
+
+
+def test_generated_settings_parse_with_a_quote_bearing_library_path(
+    tmp_path: Path,
+) -> None:
+    """The template is hand-written for its comments, so values must be escaped."""
+    paths = AppPaths(config_dir=tmp_path / "cfg", data_dir=tmp_path / "data")
+    awkward = str(tmp_path / 'My "Best" Music: vol 1')
+    io = _scripted_io({"Library path": awkward}, {}, {})
+    run_wizard(paths, io, which=lambda _b: "/usr/bin/keyfinder-cli")
+
+    # It must not merely be written — it must load back as the same path.
+    reloaded = load_settings(paths.config_dir)
+    assert str(reloaded.library.path) == awkward
+
+
+def test_generated_settings_survive_a_colon_in_the_name_format(tmp_path: Path) -> None:
+    paths = AppPaths(config_dir=tmp_path / "cfg", data_dir=tmp_path / "data")
+    io = _scripted_io({"Filename layout": "{artist}: {title}"}, {}, {})
+    run_wizard(paths, io, which=lambda _b: "/usr/bin/keyfinder-cli")
+    assert load_settings(paths.config_dir).library.name_format == "{artist}: {title}"
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "p@ss word",
+        "pass#word",           # '#' would start a comment
+        'quote"inside',
+        "  padded  ",          # surrounding spaces would be eaten
+        "back\\slash",
+    ],
+)
+def test_env_round_trips_awkward_secrets(tmp_path: Path, secret: str) -> None:
+    from selecta.wizard import _read_env, write_env
+
+    env = tmp_path / ".env"
+    write_env(env, {"SLSK_PASS": secret})
+    assert _read_env(env)["SLSK_PASS"] == secret
+
+
+def test_env_preserves_keys_the_wizard_does_not_manage(tmp_path: Path) -> None:
+    from selecta.wizard import _read_env, write_env
+
+    env = tmp_path / ".env"
+    write_env(env, {"SPOTIFY_REFRESH_TOKEN": "tok en#1"})
+    write_env(env, {"SLSK_USER": "dj", "SLSK_PASS": ""})
+    values = _read_env(env)
+    assert values["SPOTIFY_REFRESH_TOKEN"] == "tok en#1"
+    assert values["SLSK_USER"] == "dj"
+
+
+def test_env_is_owner_readable_only(tmp_path: Path) -> None:
+    from selecta.wizard import write_env
+
+    env = tmp_path / ".env"
+    write_env(env, {"SLSK_PASS": "secret"})
+    assert env.stat().st_mode & 0o077 == 0
+
+
+# --------------------------------------------------------------------------- #
+# Invalid choices re-prompt instead of exploding at the end
+# --------------------------------------------------------------------------- #
+
+
+def test_wizard_reprompts_on_an_invalid_choice(tmp_path: Path) -> None:
+    """A typo used to reach pydantic and surface as a traceback, losing the run."""
+    paths = AppPaths(config_dir=tmp_path / "cfg", data_dir=tmp_path / "data")
+    formats = iter(["falc", "mp3"])  # typo, then a real answer
+    said: list[str] = []
+
+    def ask(prompt: str, default: str) -> str:
+        if prompt.startswith("Preferred format"):
+            return next(formats)
+        if prompt.startswith("Library path"):
+            return str(tmp_path / "lib")
+        return default
+
+    io = WizardIO(
+        ask=ask,
+        ask_secret=lambda _p: "",
+        confirm=lambda _p, default: default,
+        say=said.append,
+    )
+    settings = run_wizard(paths, io, which=lambda _b: "/usr/bin/keyfinder-cli")
+
+    assert settings.sync.preferred_format == "mp3"
+    assert any("isn't one of" in message for message in said)

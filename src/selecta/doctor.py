@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from importlib.util import find_spec
 from pathlib import Path
 
-from selecta import APP_NAME
+from selecta import APP_NAME, install_hint
 from selecta.config import AppPaths, Settings
 
 __all__ = ["CheckResult", "run_checks", "all_required_ok"]
@@ -37,7 +37,8 @@ def _has_module(name: str) -> bool:
 
 
 def _pkg_hint() -> str:
-    return "brew install" if os.uname().sysname == "Darwin" else "sudo apt install"
+    """The install command to suggest. Debian is the assumed Linux; it is a hint."""
+    return "brew install" if sys.platform == "darwin" else "sudo apt install"
 
 
 def _writable(path: Path) -> bool:
@@ -112,7 +113,7 @@ def run_checks(
     results.append(
         CheckResult(
             "essentia", essentia_ok, required=False, detail="analysis engine (needed for analyze)",
-            fix="pip install 'selecta[analysis]'",
+            fix=install_hint("analysis"),
         )
     )
 

@@ -15,7 +15,7 @@ import mutagen
 import numpy as np
 import soundfile as sf
 
-from selecta.analyze import Analyzer, HighLevel, KeyResult, analyze_tracks
+from selecta.analyze import Analyzer, AudioSource, HighLevel, KeyResult, analyze_tracks
 from selecta.config import Secrets, Settings, WatchlistEntry
 from selecta.db import Database, TrackStatus
 from selecta.library import dedup, ingest_tracks
@@ -24,17 +24,17 @@ from selecta.tag import tag_tracks
 
 
 class _StubKey:
-    def key(self, path: Path) -> KeyResult:
+    def key(self, audio: AudioSource) -> KeyResult:
         return KeyResult(key="Am", camelot="8A")
 
 
 class _StubHigh:
-    def high_level(self, path: Path) -> HighLevel:
+    def high_level(self, audio: AudioSource) -> HighLevel:
         return HighLevel(genre="deep house", mood="party", danceability=0.8, energy=7)
 
 
 class _StubTempo:
-    def tempo(self, path: Path) -> float:
+    def tempo(self, audio: AudioSource) -> float:
         return 124.0
 
 

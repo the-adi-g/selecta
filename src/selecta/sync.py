@@ -7,7 +7,7 @@ import csv
 import io
 import logging
 import os
-import platform as _platform
+import platform
 import subprocess
 import tarfile
 import zipfile
@@ -18,7 +18,9 @@ from urllib.request import urlopen
 
 from selecta.config import Secrets, Settings, WatchlistEntry
 from selecta.db import Database, TrackStatus
-from selecta.hashing import hash_bytes, hash_file
+from selecta.feeds import is_downloadable_source
+from selecta.hashing import hash_bytes, hash_file, write_verified
+from selecta.library import AUDIO_SUFFIXES
 
 _log = logging.getLogger(__name__)
 
@@ -28,12 +30,15 @@ __all__ = [
     "Platform",
     "SldlError",
     "SourceResult",
+    "IndexEntry",
+    "SLDL_RELEASE",
     "SyncSummary",
     "default_runner",
     "detect_platform",
     "download_source",
     "ensure_sldl",
     "installed_binary_path",
+    "index_filename",
     "parse_index",
     "render_invocation",
     "sldl_asset_name",
@@ -109,8 +114,8 @@ _ARCHIVE_BY_TARGET: dict[tuple[str, str], str] = {
 
 def detect_platform(system: str | None = None, machine: str | None = None) -> Platform:
     """Resolve the current OS/arch to a sockseek :class:`Platform` descriptor."""
-    sys_name = (system or _platform.system()).lower()
-    mach = (machine or _platform.machine()).lower()
+    sys_name = (system or platform.system()).lower()
+    mach = (machine or platform.machine()).lower()
     os_key = _OS_ALIASES.get(sys_name)
     arch_key = _ARCH_ALIASES.get(mach)
     if os_key is None or arch_key is None:
@@ -127,26 +132,26 @@ def detect_platform(system: str | None = None, machine: str | None = None) -> Pl
     return Platform(key=key, binary_name=binary_name, archive_ext=archive_ext)
 
 
-def sldl_asset_name(platform: Platform, release: str = SLDL_RELEASE) -> str:
+def sldl_asset_name(target: Platform, release: str = SLDL_RELEASE) -> str:
     """Release asset filename, e.g. ``sockseek_3.0.5_linux-x64.tar.gz``."""
     version = release.removeprefix("v")
-    return f"sockseek_{version}_{platform.key}{platform.archive_ext}"
+    return f"sockseek_{version}_{target.key}{target.archive_ext}"
 
 
-def sldl_asset_url(platform: Platform, release: str = SLDL_RELEASE) -> str:
+def sldl_asset_url(target: Platform, release: str = SLDL_RELEASE) -> str:
     """GitHub release download URL for the given platform's asset."""
-    return f"{_RELEASE_BASE}/{release}/{sldl_asset_name(platform, release)}"
+    return f"{_RELEASE_BASE}/{release}/{sldl_asset_name(target, release)}"
 
 
 def installed_binary_path(
-    bin_dir: Path, release: str = SLDL_RELEASE, platform: Platform | None = None
+    bin_dir: Path, release: str = SLDL_RELEASE, target: Platform | None = None
 ) -> Path:
     """Version-scoped install target, e.g. ``bin/sockseek-v3.0.5``.
 
     Scoping the filename to the release means a pin bump can never silently
     reuse a stale binary against new flags.
     """
-    plat = platform or detect_platform()
+    plat = target or detect_platform()
     suffix = ".exe" if plat.binary_name.endswith(".exe") else ""
     return bin_dir / f"sockseek-{release}{suffix}"
 
@@ -166,7 +171,7 @@ def ensure_sldl(
     bin_dir: Path,
     *,
     release: str = SLDL_RELEASE,
-    platform: Platform | None = None,
+    target_platform: Platform | None = None,
     fetch: Fetcher = _http_fetch,
     expected_sha256: str | None = None,
 ) -> Path:
@@ -175,19 +180,18 @@ def ensure_sldl(
     Idempotent: if the binary already exists it is returned without a network
     call. When ``expected_sha256`` is given, the downloaded asset is verified.
     """
-    plat = platform or detect_platform()
+    plat = target_platform or detect_platform()
     bin_dir.mkdir(parents=True, exist_ok=True)
     target = installed_binary_path(bin_dir, release, plat)
     if target.exists():
         return target
 
     data = fetch(sldl_asset_url(plat, release))
-    if expected_sha256 is not None:
-        actual = hash_bytes(data)
-        if actual != expected_sha256:
-            raise SldlError(
-                f"sockseek asset checksum mismatch: expected {expected_sha256}, got {actual}"
-            )
+    if expected_sha256 is not None and hash_bytes(data) != expected_sha256:
+        raise SldlError(
+            f"sockseek asset checksum mismatch: expected {expected_sha256}, "
+            f"got {hash_bytes(data)}"
+        )
     _install_binary(data, plat, target)
     target.chmod(0o755)
     _remove_stale_binaries(bin_dir, keep=target)
@@ -203,22 +207,22 @@ def _remove_stale_binaries(bin_dir: Path, *, keep: Path) -> None:
             candidate.unlink(missing_ok=True)
 
 
-def _install_binary(data: bytes, platform: Platform, target: Path) -> None:
+def _install_binary(data: bytes, target_platform: Platform, target: Path) -> None:
     """Extract the binary from the release archive and write it to ``target``."""
-    if platform.archive_ext == ".zip":
+    if target_platform.archive_ext == ".zip":
         with zipfile.ZipFile(io.BytesIO(data)) as zip_archive:
-            member = _find_binary_member(zip_archive, platform.binary_name)
-            target.write_bytes(zip_archive.read(member))
+            member = _find_binary_member(zip_archive, target_platform.binary_name)
+            write_verified(target, zip_archive.read(member))
         return
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar_archive:
         for tar_member in tar_archive.getmembers():
-            if tar_member.isfile() and _basename(tar_member.name) == platform.binary_name:
+            if tar_member.isfile() and _basename(tar_member.name) == target_platform.binary_name:
                 extracted = tar_archive.extractfile(tar_member)
                 if extracted is None:  # pragma: no cover - isfile() rules this out
                     break
-                target.write_bytes(extracted.read())
+                write_verified(target, extracted.read())
                 return
-    raise SldlError(f"{platform.binary_name!r} not found in sockseek release archive")
+    raise SldlError(f"{target_platform.binary_name!r} not found in sockseek release archive")
 
 
 def _basename(member_name: str) -> str:
@@ -422,7 +426,16 @@ def parse_index(csv_text: str) -> list[IndexEntry]:
     return entries
 
 
-AUDIO_SUFFIXES = {".flac", ".mp3", ".m4a", ".mp4", ".ogg", ".oga", ".opus", ".wav", ".aiff"}
+def index_filename(source: str) -> str:
+    """The sldl index file for one watchlist source.
+
+    Keyed by a digest of the source rather than its position in the watchlist:
+    a positional name (``_index_0.csv``) is reassigned to a different playlist
+    the moment the user reorders watchlist.yaml, and download_source would then
+    parse the previous owner's rows and record their tracks as members of the
+    new playlist. The digest makes the name follow the source instead.
+    """
+    return f"_index_{hash_bytes(source.encode('utf-8'))[:16]}.csv"
 
 
 def _resolve_index_path(raw: str, *, index_path: Path, output_dir: Path) -> Path | None:
@@ -503,11 +516,9 @@ def run_sync(
     run_id = db.start_sync_run()
     summary = SyncSummary(run_id=run_id, added=0, failed=0)
 
-    for i, entry in enumerate(entries):
+    for entry in entries:
         # Poll-only feeds (local .txt lists, spotify:liked/top) never reach
         # sockseek — their tracks are enqueued line-by-line by the poll.
-        from selecta.feeds import is_downloadable_source
-
         if not is_downloadable_source(entry.source):
             _log.debug("sync: %s is a poll-only feed, skipping sockseek", entry.source)
             continue
@@ -519,7 +530,7 @@ def run_sync(
             secrets=secrets,
             binary=binary,
             output_dir=output_dir,
-            index_path=work_dir / f"_index_{i}.csv",
+            index_path=work_dir / index_filename(entry.source),
             runner=runner,
         )
         summary.per_source.append(result)
@@ -615,7 +626,29 @@ def download_source(
     if not index_path.exists():
         return DownloadResult(added, failed, returncode, track_ids)
 
-    for item in parse_index(index_path.read_text(encoding="utf-8")):
+    entries = parse_index(index_path.read_text(encoding="utf-8"))
+    # One transaction for the whole index: the rows only record files sockseek
+    # already wrote, so a rolled-back batch is re-derived on the next run.
+    with db.batch():
+        added, failed, track_ids = _record_index(
+            db, entries, index_path=index_path, output_dir=output_dir, playlist_id=playlist_id
+        )
+    return DownloadResult(added, failed, returncode, track_ids)
+
+
+def _record_index(
+    db: Database,
+    entries: list[IndexEntry],
+    *,
+    index_path: Path,
+    output_dir: Path,
+    playlist_id: int | None,
+) -> tuple[int, int, list[int]]:
+    """Upsert every successfully-downloaded row; return (added, failed, ids)."""
+    added = 0
+    failed = 0
+    track_ids: list[int] = []
+    for item in entries:
         if not item.succeeded:
             if item.state.lower() in _FAILURE_STATES:
                 failed += 1
@@ -647,5 +680,4 @@ def download_source(
                 db.add_membership(playlist_id, track_id)
             added += 1
             track_ids.append(track_id)
-
-    return DownloadResult(added, failed, returncode, track_ids)
+    return added, failed, track_ids

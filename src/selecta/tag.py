@@ -7,8 +7,9 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from selecta import APP_NAME
 from selecta.config import Settings
-from selecta.db import Analysis, Database, Track, TrackStatus
+from selecta.db import Analysis, Database, TrackStatus
 
 _log = logging.getLogger(__name__)
 
@@ -16,8 +17,9 @@ _log = logging.getLogger(__name__)
 __all__ = [
     "DEFAULT_GENRE_VOCAB",
     "DEFAULT_MOOD_VOCAB",
-    "TagValues",
     "TagError",
+    "TagSummary",
+    "TagValues",
     "map_vocab",
     "tag_tracks",
     "write_tags",
@@ -134,6 +136,10 @@ def write_tags(path: Path, values: TagValues) -> None:
 # reader) understand.
 _POPM_BY_STARS = {1: 51, 2: 102, 3: 153, 4: 204, 5: 255}
 
+# POPM frames are keyed by an "email" naming who set the rating. Ours is the app
+# name, so a rename carries the ratings with it instead of orphaning them.
+_POPM_OWNER = APP_NAME
+
 
 def _write_mp3(path: Path, values: TagValues) -> None:
     from mutagen.id3 import COMM, GRP1, ID3, POPM, TBPM, TCON, TKEY, ID3NoHeaderError
@@ -154,7 +160,9 @@ def _write_mp3(path: Path, values: TagValues) -> None:
     if values.grouping:
         tags.setall("GRP1", [GRP1(encoding=3, text=values.grouping)])
     if values.rating_stars is not None:
-        tags.setall("POPM", [POPM(email="selecta", rating=_POPM_BY_STARS[values.rating_stars])])
+        tags.setall(
+            "POPM", [POPM(email=_POPM_OWNER, rating=_POPM_BY_STARS[values.rating_stars])]
+        )
     tags.save(path)
 
 
@@ -258,7 +266,7 @@ def tag_tracks(db: Database, settings: Settings, *, refresh: bool = False) -> Ta
                 analysis,
                 genre_vocab=genre_vocab,
                 mood_vocab=mood_vocab,
-                source_names=_source_names(db, track),
+                source_names=db.playlist_names_for_track(track.id),
             )
             write_tags(Path(track.filepath), values)
         except (TagError, OSError) as exc:
@@ -270,16 +278,3 @@ def tag_tracks(db: Database, settings: Settings, *, refresh: bool = False) -> Ta
         summary.tagged += 1
     return summary
 
-
-def _source_names(db: Database, track: Track) -> list[str]:
-    rows = db.conn.execute(
-        """
-        SELECT p.name FROM playlists p
-        JOIN playlist_tracks pt ON pt.playlist_id = p.id
-        WHERE pt.track_id = ? AND p.name IS NOT NULL
-        ORDER BY p.name
-        """,
-        (track.id,),
-    ).fetchall()
-    # Spotify playlist names can carry stray whitespace ("Bamboo set skeleton ").
-    return [name for name in (r[0].strip() for r in rows) if name]

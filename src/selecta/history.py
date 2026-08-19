@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 from selecta.db import Event
 
-__all__ = ["group_events", "parse_since"]
+__all__ = ["SINCE_HELP", "describe_track", "group_events", "parse_since"]
 
 _RELATIVE = re.compile(r"^(\d+)([hdw])$", re.IGNORECASE)
 _UNIT = {"h": "hours", "d": "days", "w": "weeks"}

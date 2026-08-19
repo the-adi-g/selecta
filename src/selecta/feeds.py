@@ -11,7 +11,7 @@ from pathlib import Path
 
 from selecta.config import Secrets
 from selecta.db import SourceChannel
-from selecta.queue import parse_artist_title
+from selecta.naming import parse_artist_title
 from selecta.spotify import (
     LIKED_SOURCE,
     TOP_SOURCE,

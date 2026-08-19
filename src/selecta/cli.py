@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from functools import cache
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Annotated
 
@@ -12,13 +14,11 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from selecta import APP_NAME, __version__
+from selecta import APP_NAME, __version__, install_hint
 from selecta.config import (
     AppPaths,
     ConfigError,
-    Secrets,
     Settings,
-    Watchlist,
     WatchlistEntry,
     add_watchlist_entry,
     load_secrets,
@@ -26,7 +26,23 @@ from selecta.config import (
     load_watchlist,
     resolve_paths,
 )
-from selecta.db import Database, SourceChannel, TrackStatus
+from selecta.db import Database, QueueStatus, SourceChannel, TrackStatus
+from selecta.importer import ImportSummary
+from selecta.pipeline import (
+    AnalyzeStep,
+    DedupStep,
+    PipelineContext,
+    PollDrainStep,
+    SkipReason,
+    SyncStep,
+    analyze_step,
+    dedup_step,
+    inbox_step,
+    poll_and_drain_step,
+    sync_step,
+    tag_step,
+)
+from selecta.tag import TagSummary
 
 app = typer.Typer(
     name=APP_NAME,
@@ -49,11 +65,21 @@ class AppContext:
     verbose: bool
 
 
+# A scheduled run every few hours writes a line per track forever, so the log
+# is capped rather than left to fill the disk.
+_LOG_MAX_BYTES = 5 * 1024 * 1024
+_LOG_BACKUPS = 3
+
+
 def _configure_logging(verbose: bool, log_file: Path | None) -> None:
     handlers: list[logging.Handler] = [logging.StreamHandler()]
     if log_file is not None:
         log_file.parent.mkdir(parents=True, exist_ok=True)
-        handlers.append(logging.FileHandler(log_file))
+        handlers.append(
+            RotatingFileHandler(
+                log_file, maxBytes=_LOG_MAX_BYTES, backupCount=_LOG_BACKUPS, encoding="utf-8"
+            )
+        )
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.INFO,
         format=f"%(asctime)s {APP_NAME} %(levelname)s %(message)s",
@@ -251,7 +277,7 @@ def doctor(ctx: typer.Context) -> None:
     for r in results:
         mark = "[green]ok[/green]" if r.ok else "[red]MISSING[/red]"
         req = "" if r.required else " (optional)"
-        # Fix strings can contain brackets (e.g. selecta[analysis]); escape them
+        # Fix strings can contain brackets (e.g. a pip extra); escape them
         # so Rich doesn't treat them as markup tags.
         table.add_row(f"{escape(r.name)}{req}", mark, "" if r.ok else escape(r.fix))
     console.print(table)
@@ -293,13 +319,15 @@ def _remind_missing(app_ctx: AppContext, settings: Settings | None) -> None:
 
 def _provision_downloader(app_ctx: AppContext, settings: Settings | None) -> None:
     """Fetch the pinned sockseek binary if it's missing; degrade to a warning."""
-    from selecta.sync import SLDL_RELEASE, SldlError, ensure_sldl, installed_binary_path
+    from selecta.sync import SLDL_RELEASE, SldlError, installed_binary_path
 
     release = (settings.sync.sldl_release if settings else None) or SLDL_RELEASE
     try:
         if installed_binary_path(app_ctx.paths.bin_dir, release).exists():
             return
         with console.status("Fetching the sockseek downloader…"):
+            from selecta.sync import ensure_sldl
+
             ensure_sldl(app_ctx.paths.bin_dir, release=release)
         console.print("[green]Fetched[/green] the sockseek downloader.")
     except SldlError as exc:
@@ -378,134 +406,57 @@ def enqueue(
 
 
 # --------------------------------------------------------------------------- #
-# Pipeline steps — shared by the individual commands and `run`, which loads
-# settings/secrets/watchlist and opens the DB exactly once.
+# Renderers — the pipeline itself lives in selecta.pipeline; everything here
+# only turns a step's result into console output.
 # --------------------------------------------------------------------------- #
 
 
-def _ensure_downloader(app_ctx: AppContext, settings: Settings) -> Path:
-    from selecta.sync import SLDL_RELEASE, ensure_sldl
-
-    return ensure_sldl(
-        app_ctx.paths.bin_dir, release=settings.sync.sldl_release or SLDL_RELEASE
+def _context(app_ctx: AppContext, settings: Settings) -> PipelineContext:
+    return PipelineContext(
+        paths=app_ctx.paths,
+        settings=settings,
+        secrets=load_secrets(app_ctx.paths.env_file),
+        watchlist=load_watchlist(app_ctx.paths.config_dir),
     )
 
 
-def _do_sync(
-    db: Database,
-    app_ctx: AppContext,
-    *,
-    settings: Settings,
-    secrets: Secrets,
-    watchlist: Watchlist,
-) -> None:
-    from selecta.library import ingest_tracks
-    from selecta.sync import run_sync
-
-    if not watchlist.entries:
+def _render_sync(result: SyncStep, ctx: PipelineContext) -> None:
+    if result.skipped is SkipReason.EMPTY_WATCHLIST:
         console.print("Watchlist is empty. Add playlists with [bold]add[/bold].")
         return
-    if not (secrets.slsk_user and secrets.slsk_pass):
+    if result.skipped is SkipReason.NO_CREDENTIALS:
         console.print(
             "[red]Soulseek credentials missing[/red] — set SLSK_USER and SLSK_PASS in "
-            f"{app_ctx.paths.env_file} (downloads are skipped until then)."
+            f"{ctx.paths.env_file} (downloads are skipped until then)."
         )
         return
-
-    binary = _ensure_downloader(app_ctx, settings)
-    summary = run_sync(
-        db,
-        settings=settings,
-        entries=watchlist.entries,
-        secrets=secrets,
-        binary=binary,
-        output_dir=app_ctx.paths.downloads_dir,
-        work_dir=app_ctx.paths.data_dir,
+    assert result.sync is not None and result.ingest is not None
+    message = (
+        f"[green]Synced:[/green] {result.sync.added} added, {result.sync.failed} failed"
     )
-    # Ingest organizes downloads into the library (WAV→FLAC, name_format).
-    ingested = ingest_tracks(db, settings)
-    msg = f"[green]Synced:[/green] {summary.added} added, {summary.failed} failed"
-    if summary.sources_failed:
-        msg += f" ({summary.sources_failed} source(s) errored)"
-    msg += f"; ingested {ingested.ingested} (deduped {ingested.deduped})."
-    console.print(msg)
-
-
-def _do_poll_and_drain(
-    db: Database,
-    app_ctx: AppContext,
-    *,
-    settings: Settings,
-    secrets: Secrets,
-    watchlist: Watchlist,
-) -> None:
-    """Poll watched playlists into the queue, then drain pending requests."""
-    from selecta.feeds import resolve_feed
-    from selecta.library import ingest_tracks
-    from selecta.queue import drain_queue, poll_playlists
-
-    if any(resolve_feed(e.source) is not None for e in watchlist.entries):
-        poll = poll_playlists(db, watchlist.entries, secrets)
-        skipped = f", {poll.skipped} feed(s) skipped" if poll.skipped else ""
-        console.print(
-            f"[green]Polled:[/green] {poll.queued} queued, "
-            f"{poll.duplicates} already had{skipped}."
-        )
-
-    if db.queue_by_status("pending"):
-        binary = _ensure_downloader(app_ctx, settings)
-        drain = drain_queue(
-            db,
-            settings,
-            secrets,
-            binary=binary,
-            output_dir=app_ctx.paths.downloads_dir,
-            work_dir=app_ctx.paths.data_dir,
-        )
-        ingest_tracks(db, settings)
-        console.print(f"[green]Drained queue:[/green] {drain.done} got, {drain.failed} missed.")
-
-
-def _do_dedup(db: Database) -> None:
-    from selecta.library import dedup as run_dedup
-    from selecta.library import reconcile
-
-    gone = reconcile(db)
-    if gone.forgotten:
-        console.print(
-            f"[yellow]Forgot {len(gone.forgotten)} track(s)[/yellow] whose files were "
-            "deleted from the library."
-        )
-    result = run_dedup(db)
-    console.print(
-        f"[green]Dedup:[/green] {len(result.kept)} kept, removed {len(result.removed)}."
+    if result.sync.sources_failed:
+        message += f" ({result.sync.sources_failed} source(s) errored)"
+    message += (
+        f"; ingested {result.ingest.ingested} (deduped {result.ingest.deduped})."
     )
+    console.print(message)
 
 
-def _do_analyze(db: Database, app_ctx: AppContext, *, settings: Settings) -> None:
-    from selecta.analyze import analyze_tracks, build_analyzer
-
-    pending = db.tracks_needing_analysis(settings.analysis.analyzer_version)
-    if not pending:
-        console.print("Nothing to analyze.")
-        return
-    import importlib.util
-
-    if importlib.util.find_spec("essentia") is None:
+def _render_poll_drain(result: PollDrainStep) -> None:
+    if result.poll is not None:
+        skipped = f", {result.poll.skipped} feed(s) skipped" if result.poll.skipped else ""
         console.print(
-            f"[red]Essentia isn't installed[/red] — {len(pending)} track(s) are waiting.\n"
-            "Install it with: pip install 'selecta[analysis]'  (they'll be analyzed next run)."
+            f"[green]Polled:[/green] {result.poll.queued} queued, "
+            f"{result.poll.duplicates} already had{skipped}."
         )
-        return
-    analyzer = build_analyzer(settings, models_dir=app_ctx.paths.models_dir)
-    summary = analyze_tracks(db, analyzer)
-    console.print(f"[green]Analyzed:[/green] {summary.analyzed} ok, {summary.failed} failed.")
+    if result.drain is not None:
+        console.print(
+            f"[green]Drained queue:[/green] {result.drain.done} got, "
+            f"{result.drain.failed} missed."
+        )
 
 
-def _do_import_inbox(db: Database, *, settings: Settings) -> None:
-    from selecta.importer import sweep_inbox
-
-    summary = sweep_inbox(db, settings)
+def _render_inbox(summary: ImportSummary | None) -> None:
     if summary is not None and (summary.imported or summary.duplicates or summary.failed):
         console.print(
             f"[green]Inbox:[/green] imported {summary.imported}, "
@@ -513,10 +464,35 @@ def _do_import_inbox(db: Database, *, settings: Settings) -> None:
         )
 
 
-def _do_tag(db: Database, *, settings: Settings, refresh: bool = False) -> None:
-    from selecta.tag import tag_tracks
+def _render_dedup(result: DedupStep) -> None:
+    if result.forgotten:
+        console.print(
+            f"[yellow]Forgot {len(result.forgotten)} track(s)[/yellow] whose files were "
+            "deleted from the library."
+        )
+    console.print(
+        f"[green]Dedup:[/green] {len(result.kept)} kept, removed {len(result.removed)}."
+    )
 
-    summary = tag_tracks(db, settings, refresh=refresh)
+
+def _render_analyze(result: AnalyzeStep) -> None:
+    if result.skipped is SkipReason.NOTHING_TO_DO:
+        console.print("Nothing to analyze.")
+        return
+    if result.skipped is SkipReason.ESSENTIA_MISSING:
+        console.print(
+            f"[red]Essentia isn't installed[/red] — {result.pending} track(s) are waiting.\n"
+            f"Install it with: {install_hint('analysis')}  (they'll be analyzed next run)."
+        )
+        return
+    assert result.summary is not None
+    console.print(
+        f"[green]Analyzed:[/green] {result.summary.analyzed} ok, "
+        f"{result.summary.failed} failed."
+    )
+
+
+def _render_tag(summary: TagSummary) -> None:
     console.print(f"[green]Tag:[/green] tagged {summary.tagged}, {summary.failed} failed.")
 
 
@@ -524,11 +500,9 @@ def _do_tag(db: Database, *, settings: Settings, refresh: bool = False) -> None:
 def sync(ctx: typer.Context) -> None:
     """Download missing tracks for each watched playlist via sockseek."""
     app_ctx = _ctx(ctx)
-    settings = _settings(app_ctx)
-    watchlist = load_watchlist(app_ctx.paths.config_dir)
-    secrets = load_secrets(app_ctx.paths.env_file)
+    pipeline_ctx = _context(app_ctx, _settings(app_ctx))
     with _open_db(app_ctx) as db:
-        _do_sync(db, app_ctx, settings=settings, secrets=secrets, watchlist=watchlist)
+        _render_sync(sync_step(db, pipeline_ctx), pipeline_ctx)
 
 
 @app.command()
@@ -536,16 +510,16 @@ def dedup(ctx: typer.Context) -> None:
     """Collapse duplicate tracks, keeping the preferred (lossless) copy."""
     app_ctx = _ctx(ctx)
     with _open_db(app_ctx) as db:
-        _do_dedup(db)
+        _render_dedup(dedup_step(db))
 
 
 @app.command()
 def analyze(ctx: typer.Context) -> None:
     """Analyze downloaded tracks (BPM, key/Camelot, energy, genre, mood)."""
     app_ctx = _ctx(ctx)
-    settings = _settings(app_ctx)
+    pipeline_ctx = _context(app_ctx, _settings(app_ctx))
     with _open_db(app_ctx) as db:
-        _do_analyze(db, app_ctx, settings=settings)
+        _render_analyze(analyze_step(db, pipeline_ctx))
 
 
 @app.command()
@@ -559,9 +533,9 @@ def tag(
 ) -> None:
     """Write analysis into file tags (rekordbox-readable fields)."""
     app_ctx = _ctx(ctx)
-    settings = _settings(app_ctx)
+    pipeline_ctx = _context(app_ctx, _settings(app_ctx))
     with _open_db(app_ctx) as db:
-        _do_tag(db, settings=settings, refresh=refresh)
+        _render_tag(tag_step(db, pipeline_ctx, refresh=refresh))
 
 
 @app.command()
@@ -572,6 +546,8 @@ def status(ctx: typer.Context) -> None:
         counts = db.status_counts()
         last = db.last_sync_run()
         queue_counts = db.queue_status_counts()
+        not_found = db.queue_by_status(QueueStatus.FAILED)
+        stale = db.stale_memberships()
 
     table = Table(title=f"{APP_NAME} status")
     table.add_column("State")
@@ -582,13 +558,16 @@ def status(ctx: typer.Context) -> None:
 
     queued = sum(queue_counts.values())
     if queued:
-        active = queue_counts.get("pending", 0) + queue_counts.get("downloading", 0)
-        console.print(f"Queue: {active} waiting, {queue_counts.get('done', 0)} done, "
-                      f"{queue_counts.get('failed', 0)} failed.")
+        active = (
+            queue_counts.get(QueueStatus.PENDING.value, 0)
+            + queue_counts.get(QueueStatus.DOWNLOADING.value, 0)
+        )
+        console.print(
+            f"Queue: {active} waiting, "
+            f"{queue_counts.get(QueueStatus.DONE.value, 0)} done, "
+            f"{queue_counts.get(QueueStatus.FAILED.value, 0)} failed."
+        )
 
-    with _open_db(app_ctx) as db:
-        not_found = db.queue_by_status("failed")
-        stale = db.stale_memberships()
     if not_found:
         console.print(
             f"\n[yellow]Not downloaded[/yellow] ({len(not_found)} — retried every run; "
@@ -599,7 +578,7 @@ def status(ctx: typer.Context) -> None:
     if stale:
         console.print(
             f"\n[yellow]Removed from playlist, still in your library[/yellow] ({len(stale)} — "
-            "delete the file if you want it gone; selecta never deletes for you):"
+            f"delete the file if you want it gone; {APP_NAME} never deletes for you):"
         )
         for playlist_name, track in stale:
             who = f"{track.artist} - {track.title}" if track.artist else (track.title or "?")
@@ -613,11 +592,15 @@ def status(ctx: typer.Context) -> None:
         console.print("No sync runs yet.")
 
 
-@app.command(name="spotify-auth")
+@app.command(
+    name="spotify-auth",
+    # Interpolated, so it lives here rather than in the docstring Typer would read.
+    help=f"Authorize {APP_NAME} with Spotify (playlists, Liked Songs, Top Tracks).",
+)
 def spotify_auth(ctx: typer.Context) -> None:
-    """Authorize selecta with Spotify (playlists, Liked Songs, Top Tracks)."""
+    """Authorize with Spotify and store the refresh token in .env."""
     from selecta.spotify_auth import SCOPES, AuthError, run_auth_flow
-    from selecta.wizard import _write_env
+    from selecta.wizard import write_env
 
     app_ctx = _ctx(ctx)
     secrets = load_secrets(app_ctx.paths.env_file)
@@ -630,7 +613,7 @@ def spotify_auth(ctx: typer.Context) -> None:
     except AuthError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=2) from None
-    _write_env(app_ctx.paths.env_file, {"SPOTIFY_REFRESH_TOKEN": refresh_token})
+    write_env(app_ctx.paths.env_file, {"SPOTIFY_REFRESH_TOKEN": refresh_token})
     console.print(f"[green]Authorized.[/green] Refresh token saved to "
                   f"{app_ctx.paths.env_file}.")
     missing = [s for s in SCOPES if s not in granted.split()]
@@ -678,9 +661,10 @@ def import_cmd(
         if playlist:
             console.print(f"Attached to playlist '{playlist}'.")
         if summary.imported:
-            _do_dedup(db)
-            _do_analyze(db, app_ctx, settings=settings)
-            _do_tag(db, settings=settings)
+            pipeline_ctx = _context(app_ctx, settings)
+            _render_dedup(dedup_step(db))
+            _render_analyze(analyze_step(db, pipeline_ctx))
+            _render_tag(tag_step(db, pipeline_ctx))
 
 
 @app.command()
@@ -702,11 +686,14 @@ def prune(
 
     app_ctx = _ctx(ctx)
 
+    spotify_kinds = frozenset(
+        {FeedKind.SPOTIFY_PLAYLIST, FeedKind.SPOTIFY_LIKED, FeedKind.SPOTIFY_TOP}
+    )
+
+    @cache  # the same handful of sources recurs across every candidate track
     def _is_spotify_feed(source: str) -> bool:
         feed = resolve_feed(source)
-        return feed is not None and feed.kind in (
-            FeedKind.SPOTIFY_PLAYLIST, FeedKind.SPOTIFY_LIKED, FeedKind.SPOTIFY_TOP
-        )
+        return feed is not None and feed.kind in spotify_kinds
 
     with _open_db(app_ctx) as db:
         candidates = [
@@ -795,16 +782,16 @@ def run_all(ctx: typer.Context) -> None:
     """Chain sync → poll → drain → dedup → analyze → tag (the scheduler's entrypoint)."""
     console.rule(f"{APP_NAME} run")
     app_ctx = _ctx(ctx)
-    settings = _settings(app_ctx)
-    watchlist = load_watchlist(app_ctx.paths.config_dir)
-    secrets = load_secrets(app_ctx.paths.env_file)
+    pipeline_ctx = _context(app_ctx, _settings(app_ctx))
+    # Rendered step by step rather than at the end: a full run can take an hour,
+    # and the operator should see each stage land as it happens.
     with _open_db(app_ctx) as db:
-        _do_sync(db, app_ctx, settings=settings, secrets=secrets, watchlist=watchlist)
-        _do_poll_and_drain(db, app_ctx, settings=settings, secrets=secrets, watchlist=watchlist)
-        _do_import_inbox(db, settings=settings)
-        _do_dedup(db)
-        _do_analyze(db, app_ctx, settings=settings)
-        _do_tag(db, settings=settings)
+        _render_sync(sync_step(db, pipeline_ctx), pipeline_ctx)
+        _render_poll_drain(poll_and_drain_step(db, pipeline_ctx))
+        _render_inbox(inbox_step(db, pipeline_ctx))
+        _render_dedup(dedup_step(db))
+        _render_analyze(analyze_step(db, pipeline_ctx))
+        _render_tag(tag_step(db, pipeline_ctx))
 
 
 if __name__ == "__main__":

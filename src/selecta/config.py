@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,10 @@ __all__ = [
     "WatchlistEntry",
     "load_secrets",
     "load_settings",
+    "TaggingSettings",
+    "add_watchlist_entry",
+    "default_config_dir",
+    "default_data_dir",
     "load_watchlist",
     "resolve_paths",
 ]
@@ -202,7 +207,7 @@ def _xdg_dir(env_var: str, fallback: Path) -> Path:
 def default_config_dir() -> Path:
     """Per-user config directory, named after the app (XDG on Linux)."""
     home = Path.home()
-    if os.uname().sysname == "Darwin":  # macOS
+    if sys.platform == "darwin":
         return home / "Library" / "Application Support" / APP_NAME
     return _xdg_dir("XDG_CONFIG_HOME", home / ".config")
 
@@ -210,7 +215,7 @@ def default_config_dir() -> Path:
 def default_data_dir() -> Path:
     """Per-user data directory (db, downloaded binary, model cache, logs)."""
     home = Path.home()
-    if os.uname().sysname == "Darwin":
+    if sys.platform == "darwin":
         return home / "Library" / "Application Support" / APP_NAME
     return _xdg_dir("XDG_DATA_HOME", home / ".local" / "share")
 
