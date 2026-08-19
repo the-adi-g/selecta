@@ -12,7 +12,7 @@ from pathlib import Path
 from selecta import APP_NAME
 from selecta.config import AppPaths, Settings
 
-__all__ = ["WizardIO", "run_wizard"]
+__all__ = ["WizardIO", "run_wizard", "write_env"]
 
 Ask = Callable[[str, str], str]  # (prompt, default) -> answer
 AskSecret = Callable[[str], str]  # (prompt) -> secret
@@ -99,7 +99,7 @@ def run_wizard(
         io.say("     Create an app at https://developer.spotify.com/dashboard for these.")
         spotify_id = io.ask("Spotify client ID", "")
         spotify_secret = io.ask_secret("Spotify client secret")
-    _write_env(
+    write_env(
         paths.env_file,
         {
             "SLSK_USER": slsk_user,
@@ -179,7 +179,7 @@ def _write_empty_watchlist(path: Path) -> None:
         )
 
 
-def _write_env(path: Path, values: dict[str, str]) -> None:
+def write_env(path: Path, values: dict[str, str]) -> None:
     """Merge secrets into .env: keep keys the wizard doesn't manage (e.g.
     SPOTIFY_REFRESH_TOKEN), and never clobber an existing value with a blank
     answer."""

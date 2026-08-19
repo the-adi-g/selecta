@@ -9,7 +9,7 @@ from pathlib import Path
 
 from selecta import APP_NAME
 from selecta.config import Settings
-from selecta.db import Analysis, Database, Track, TrackStatus
+from selecta.db import Analysis, Database, TrackStatus
 
 _log = logging.getLogger(__name__)
 
@@ -265,7 +265,7 @@ def tag_tracks(db: Database, settings: Settings, *, refresh: bool = False) -> Ta
                 analysis,
                 genre_vocab=genre_vocab,
                 mood_vocab=mood_vocab,
-                source_names=_source_names(db, track),
+                source_names=db.playlist_names_for_track(track.id),
             )
             write_tags(Path(track.filepath), values)
         except (TagError, OSError) as exc:
@@ -277,16 +277,3 @@ def tag_tracks(db: Database, settings: Settings, *, refresh: bool = False) -> Ta
         summary.tagged += 1
     return summary
 
-
-def _source_names(db: Database, track: Track) -> list[str]:
-    rows = db.conn.execute(
-        """
-        SELECT p.name FROM playlists p
-        JOIN playlist_tracks pt ON pt.playlist_id = p.id
-        WHERE pt.track_id = ? AND p.name IS NOT NULL
-        ORDER BY p.name
-        """,
-        (track.id,),
-    ).fetchall()
-    # Spotify playlist names can carry stray whitespace ("Bamboo set skeleton ").
-    return [name for name in (r[0].strip() for r in rows) if name]

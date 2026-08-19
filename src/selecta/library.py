@@ -443,10 +443,8 @@ def reconcile(db: Database) -> ReconcileResult:
                 artist=track.artist,
                 detail=track.filepath,
             )
-            db.conn.execute("DELETE FROM tracks WHERE id = ?", (track.id,))
+            db.delete_track(track.id)
             result.forgotten.append(track.id)
-    if result.forgotten:
-        db.conn.commit()
     return result
 
 
@@ -498,12 +496,9 @@ def _delete_track(
         path.unlink()
         result.files_deleted.append(str(path))
     if keeper is not None:
-        # The keeper inherits the loser's playlist memberships (OR IGNORE for
-        # playlists both already belong to) and any ISRC the loser knew.
-        db.conn.execute(
-            "UPDATE OR IGNORE playlist_tracks SET track_id = ? WHERE track_id = ?",
-            (keeper.id, track.id),
-        )
+        # The keeper inherits the loser's playlist memberships and any ISRC the
+        # loser knew.
+        db.reassign_memberships(from_track=track.id, to_track=keeper.id)
         db.fill_track_meta(keeper.id, isrc=track.isrc)
         db.record_event(
             EventKind.TRACK_REPLACED,
@@ -513,5 +508,4 @@ def _delete_track(
             detail=f"kept #{keeper.id} ({keeper.format or '?'}), "
             f"removed {track.format or '?'} {track.filepath}",
         )
-    db.conn.execute("DELETE FROM tracks WHERE id = ?", (track.id,))
-    db.conn.commit()
+    db.delete_track(track.id)

@@ -565,6 +565,15 @@ class Database:
         ).fetchone()
         return _to_track(row)
 
+    def delete_track(self, track_id: int) -> None:
+        """Remove a track row; analysis and memberships cascade.
+
+        History events deliberately survive — ``events.track_id`` carries no
+        foreign key precisely so the log outlives what it describes.
+        """
+        self.conn.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
+        self._commit()
+
     def set_status(self, track_id: int, status: TrackStatus | str) -> None:
         status_val = status.value if isinstance(status, TrackStatus) else status
         self.conn.execute("UPDATE tracks SET status = ? WHERE id = ?", (status_val, track_id))
@@ -683,6 +692,34 @@ class Database:
         if prior is None or prior["removed_at"] is not None:
             self._record_membership_event(EventKind.MEMBERSHIP_ADDED, playlist_id, track_id)
         self._commit()
+
+    def reassign_memberships(self, *, from_track: int, to_track: int) -> None:
+        """Move one track's playlist memberships onto another (dedup's keeper).
+
+        ``OR IGNORE`` because both rows may already belong to the same playlist.
+        """
+        self.conn.execute(
+            "UPDATE OR IGNORE playlist_tracks SET track_id = ? WHERE track_id = ?",
+            (to_track, from_track),
+        )
+        self._commit()
+
+    def playlist_names_for_track(self, track_id: int) -> list[str]:
+        """Named playlists this track belongs to, for the Comment tag.
+
+        Spotify playlist names carry stray whitespace ("Bamboo set skeleton "),
+        so they are stripped here and blanks dropped.
+        """
+        rows = self.conn.execute(
+            """
+            SELECT p.name FROM playlists p
+            JOIN playlist_tracks pt ON pt.playlist_id = p.id
+            WHERE pt.track_id = ? AND p.name IS NOT NULL
+            ORDER BY p.name
+            """,
+            (track_id,),
+        ).fetchall()
+        return [name for name in (row[0].strip() for row in rows) if name]
 
     def mark_membership_removed(self, playlist_id: int, track_id: int) -> None:
         """Flag that the playlist no longer contains this track (file stays)."""
