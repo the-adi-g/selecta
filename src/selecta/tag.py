@@ -259,4 +259,5 @@ def _source_names(db: Database, track: Track) -> list[str]:
         """,
         (track.id,),
     ).fetchall()
-    return [r[0] for r in rows]
+    # Spotify playlist names can carry stray whitespace ("Bamboo set skeleton ").
+    return [name for name in (r[0].strip() for r in rows) if name]

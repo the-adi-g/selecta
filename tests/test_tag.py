@@ -64,6 +64,38 @@ def flac_file(tmp_path: Path) -> Path:
     return path
 
 
+def test_comment_includes_playlists_for_smart_lists() -> None:
+    values = TagValues(key="Am", camelot="8A", energy=7, playlists=("Inbox", "Peak Hour"))
+    assert values.comment == "Key Am | Camelot 8A | Energy 7 | From Inbox, Peak Hour"
+
+
+def test_tag_tracks_refresh_rewrites_tagged(flac_file: Path) -> None:
+    db = Database.open(":memory:")
+    settings = Settings.model_validate({"library": {"path": str(flac_file.parent)}})
+    tid = db.upsert_track(content_hash="h", filepath=str(flac_file))
+    db.set_status(tid, TrackStatus.ANALYZED)
+    db.record_analysis(tid, analyzer_version="1", bpm=128)
+    assert tag_tracks(db, settings).tagged == 1
+    assert tag_tracks(db, settings).tagged == 0  # normal run skips tagged
+    assert tag_tracks(db, settings, refresh=True).tagged == 1  # refresh re-writes
+
+
+def test_source_names_are_stripped(flac_file: Path) -> None:
+    db = Database.open(":memory:")
+    settings = Settings.model_validate({"library": {"path": str(flac_file.parent)}})
+    tid = db.upsert_track(content_hash="h", filepath=str(flac_file))
+    pid = db.upsert_playlist("https://open.spotify.com/playlist/p", "Bamboo set skeleton ")
+    db.add_membership(pid, tid)
+    db.set_status(tid, TrackStatus.ANALYZED)
+    db.record_analysis(tid, analyzer_version="1", bpm=128, mood="party")
+    tag_tracks(db, settings)
+    import mutagen
+
+    audio = mutagen.File(flac_file)
+    assert audio["GROUPING"] == ["Peak | Bamboo set skeleton"]  # no trailing space
+    assert "From Bamboo set skeleton" in audio["COMMENT"][0]
+
+
 def test_flac_round_trip(flac_file: Path) -> None:
     import mutagen
 
