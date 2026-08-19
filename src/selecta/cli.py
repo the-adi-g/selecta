@@ -584,6 +584,58 @@ def status(ctx: typer.Context) -> None:
         console.print("No sync runs yet.")
 
 
+@app.command()
+def history(
+    ctx: typer.Context,
+    since: Annotated[
+        str, typer.Option("--since", help="How far back: 7d, 24h, 2w, or a date (2026-08-01).")
+    ] = "7d",
+) -> None:
+    """What changed in the library: adds, removals, replacements, playlists."""
+    from selecta.db import EventKind
+    from selecta.history import describe_track, group_events, parse_since
+
+    app_ctx = _ctx(ctx)
+    try:
+        cutoff = parse_since(since)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=2) from None
+
+    with _open_db(app_ctx) as db:
+        events = db.events_since(cutoff.isoformat(timespec="seconds"))
+    day = cutoff.date().isoformat()
+    console.rule(f"{APP_NAME} history — since {day} ({since})")
+    if not events:
+        console.print(f"Nothing happened since {day}. Run '{APP_NAME} run' to fetch new music.")
+        return
+
+    grouped = group_events(events)
+    added = grouped.get(EventKind.TRACK_ADDED.value, [])
+    if added:
+        console.print(f"\n[green]Added[/green] ({len(added)})")
+        for ev in added:
+            channel = (ev.detail or "").removeprefix("channel=")
+            console.print(f"  • {describe_track(ev)}  [dim]{channel}  {ev.at[:10]}[/dim]")
+    replaced = grouped.get(EventKind.TRACK_REPLACED.value, [])
+    if replaced:
+        console.print(f"\n[cyan]Replaced by a better copy[/cyan] ({len(replaced)})")
+        for ev in replaced:
+            console.print(f"  • {describe_track(ev)}  [dim]{ev.detail or ''}[/dim]")
+    forgotten = grouped.get(EventKind.TRACK_FORGOTTEN.value, [])
+    if forgotten:
+        console.print(f"\n[yellow]Forgotten — file deleted[/yellow] ({len(forgotten)})")
+        for ev in forgotten:
+            console.print(f"  • {describe_track(ev)}")
+    membership = [
+        ("+", ev) for ev in grouped.get(EventKind.MEMBERSHIP_ADDED.value, [])
+    ] + [("−", ev) for ev in grouped.get(EventKind.MEMBERSHIP_REMOVED.value, [])]
+    if membership:
+        console.print(f"\n[magenta]Playlist changes[/magenta] ({len(membership)})")
+        for sign, ev in membership:
+            console.print(f"  {sign} {ev.detail or '?'}: {describe_track(ev)}")
+
+
 @app.command(name="run")
 def run_all(ctx: typer.Context) -> None:
     """Chain sync → poll → drain → dedup → analyze → tag (the scheduler's entrypoint)."""
