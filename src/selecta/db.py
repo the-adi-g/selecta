@@ -22,6 +22,7 @@ __all__ = [
     "QueueStatus",
     "Event",
     "EventKind",
+    "Identity",
     "SourceChannel",
     "SyncRun",
     "Track",
@@ -96,6 +97,16 @@ class Track:
     added_at: str
     isrc: str | None = None
     channel: str = "sync"
+
+
+@dataclass(frozen=True)
+class Identity:
+    """Just enough of a row to decide "do we already have this recording?"."""
+
+    id: int
+    isrc: str | None
+    artist: str | None
+    title: str | None
 
 
 @dataclass(frozen=True)
@@ -819,6 +830,31 @@ class Database:
     def all_tracks(self) -> list[Track]:
         rows = self.conn.execute("SELECT * FROM tracks ORDER BY id").fetchall()
         return [t for t in (_to_track(r) for r in rows) if t is not None]
+
+    # -- identity projections (dedup) ------------------------------------- #
+
+    def track_identities(self) -> list[Identity]:
+        """``(id, isrc, artist, title)`` for every track.
+
+        Deliberately narrower than :meth:`all_tracks`: pre-search dedup only
+        needs identity, and materializing full :class:`Track` rows for the whole
+        library on every lookup was the pipeline's hottest query.
+        """
+        rows = self.conn.execute("SELECT id, isrc, artist, title FROM tracks").fetchall()
+        return [Identity(int(r["id"]), r["isrc"], r["artist"], r["title"]) for r in rows]
+
+    def active_queue_identities(self) -> list[Identity]:
+        """The same projection over queue rows that still represent in-flight work."""
+        placeholders = ", ".join("?" for _ in _ACTIVE_QUEUE_STATUSES)
+        rows = self.conn.execute(
+            f"SELECT id, isrc, resolved_artist, resolved_title FROM queue"
+            f" WHERE status IN ({placeholders})",
+            tuple(s.value for s in _ACTIVE_QUEUE_STATUSES),
+        ).fetchall()
+        return [
+            Identity(int(r["id"]), r["isrc"], r["resolved_artist"], r["resolved_title"])
+            for r in rows
+        ]
 
 
 # --- Row -> dataclass helpers -------------------------------------------
