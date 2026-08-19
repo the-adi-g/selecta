@@ -484,10 +484,10 @@ def _do_analyze(db: Database, app_ctx: AppContext, *, settings: Settings) -> Non
     console.print(f"[green]Analyzed:[/green] {summary.analyzed} ok, {summary.failed} failed.")
 
 
-def _do_tag(db: Database, *, settings: Settings) -> None:
+def _do_tag(db: Database, *, settings: Settings, refresh: bool = False) -> None:
     from selecta.tag import tag_tracks
 
-    summary = tag_tracks(db, settings)
+    summary = tag_tracks(db, settings, refresh=refresh)
     console.print(f"[green]Tag:[/green] tagged {summary.tagged}, {summary.failed} failed.")
 
 
@@ -520,12 +520,19 @@ def analyze(ctx: typer.Context) -> None:
 
 
 @app.command()
-def tag(ctx: typer.Context) -> None:
+def tag(
+    ctx: typer.Context,
+    refresh: Annotated[
+        bool,
+        typer.Option("--refresh", "-r", help="Also re-write already-tagged tracks "
+                     "(after vocab/layout changes; no re-analysis)."),
+    ] = False,
+) -> None:
     """Write analysis into file tags (rekordbox-readable fields)."""
     app_ctx = _ctx(ctx)
     settings = _settings(app_ctx)
     with _open_db(app_ctx) as db:
-        _do_tag(db, settings=settings)
+        _do_tag(db, settings=settings, refresh=refresh)
 
 
 @app.command()

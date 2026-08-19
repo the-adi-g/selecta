@@ -79,6 +79,7 @@ class TagValues:
     energy: int | None = None
     genre: str | None = None
     mood: str | None = None
+    playlists: tuple[str, ...] = ()  # source playlist names
     grouping: str | None = None  # mood + source playlist
 
     @property
@@ -95,6 +96,10 @@ class TagValues:
             parts.append(f"Camelot {self.camelot}")
         if self.energy is not None:
             parts.append(f"Energy {self.energy}")
+        if self.playlists:
+            # rekordbox Intelligent Playlists can filter Comments but not
+            # Grouping, so playlist names ride here too ("From ...").
+            parts.append("From " + ", ".join(self.playlists))
         return " | ".join(parts) or None
 
 
@@ -201,21 +206,27 @@ def _build_values(
         energy=analysis.energy,
         genre=map_vocab(analysis.genre, genre_vocab),
         mood=mood,
+        playlists=tuple(n for n in source_names if n),
         grouping=" | ".join(dict.fromkeys(grouping_parts)) or None,
     )
 
 
-def tag_tracks(db: Database, settings: Settings) -> TagSummary:
+def tag_tracks(db: Database, settings: Settings, *, refresh: bool = False) -> TagSummary:
     """Tag every ``analyzed`` track and advance it to ``tagged``.
 
     Idempotent and resumable: only ``analyzed`` tracks are selected, and the
-    writers replace just the mapped fields.
+    writers replace just the mapped fields. With ``refresh=True``, already
+    ``tagged`` tracks are re-written too — useful after changing the vocab or
+    the tag layout without re-analyzing any audio.
     """
     genre_vocab = {**DEFAULT_GENRE_VOCAB, **settings.tagging.genre_vocab}
     mood_vocab = {**DEFAULT_MOOD_VOCAB, **settings.tagging.mood_vocab}
     summary = TagSummary()
 
-    for track in db.tracks_by_status(TrackStatus.ANALYZED):
+    tracks = db.tracks_by_status(TrackStatus.ANALYZED)
+    if refresh:
+        tracks = tracks + db.tracks_by_status(TrackStatus.TAGGED)
+    for track in tracks:
         analysis = db.get_analysis(track.id)
         if analysis is None:
             summary.failed += 1
