@@ -105,7 +105,7 @@ class AnalysisSettings(_Strict):
     mood: bool = True
     key_backend: KeyBackend = "keyfinder"
     analyzer_version: str = Field(
-        "1",
+        "2",
         description="Bump to force re-analysis; rows with an older version are recomputed.",
     )
 

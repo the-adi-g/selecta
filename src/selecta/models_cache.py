@@ -11,11 +11,13 @@ from urllib.request import urlopen
 from selecta.hashing import hash_bytes
 
 __all__ = [
+    "AROUSAL_MODEL",
     "EMBEDDING_MODEL",
     "GENRE_METADATA",
     "GENRE_MODEL",
     "DANCEABILITY_MODEL",
     "MOOD_MODELS",
+    "MUSICNN_EMBEDDING_MODEL",
     "ModelSpec",
     "ModelCacheError",
     "REQUIRED_MODELS",
@@ -29,6 +31,8 @@ _ZOO = "https://essentia.upf.edu/models"
 
 # Logical model keys (referenced by the Essentia backend).
 EMBEDDING_MODEL = "effnet_embeddings"
+MUSICNN_EMBEDDING_MODEL = "musicnn_embeddings"
+AROUSAL_MODEL = "arousal_valence"
 GENRE_MODEL = "genre"
 GENRE_METADATA = "genre_metadata"
 DANCEABILITY_MODEL = "danceability"
@@ -94,6 +98,21 @@ REQUIRED_MODELS: tuple[ModelSpec, ...] = (
         filename="genre_discogs400-discogs-effnet-1.json",
         url=_head_url("genre_discogs400", "genre_discogs400-discogs-effnet-1.json"),
         sha256="2d367319d9b782ffa10f69abf0e805b3ac4e10899025e5bdbaceda3919b243e0",
+    ),
+    ModelSpec(
+        # The emotion head needs MusiCNN embeddings, not EffNet ones.
+        name=MUSICNN_EMBEDDING_MODEL,
+        filename="msd-musicnn-1.pb",
+        url=f"{_ZOO}/feature-extractors/musicnn/msd-musicnn-1.pb",
+        sha256="cdea0722bcee7f731286843f2233e3aa69887bb5c3e2dce011eff55f38d04f3e",
+    ),
+    ModelSpec(
+        # Music-emotion regression (emoMusic dataset): outputs (valence, arousal)
+        # on a 1-9 scale; arousal is the primary energy signal.
+        name=AROUSAL_MODEL,
+        filename="emomusic-msd-musicnn-2.pb",
+        url=_head_url("emomusic", "emomusic-msd-musicnn-2.pb"),
+        sha256="fcfb486510213b35e0a691975325f58170f648ad4a02d749bce790da13ded43b",
     ),
     ModelSpec(
         name=DANCEABILITY_MODEL,

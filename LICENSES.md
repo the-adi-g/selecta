@@ -41,7 +41,7 @@ compatible with our AGPL-3.0 (GPLv2-or-later → GPLv3 family). Confirm at relea
 
 | Asset | License | Notes |
 |---|---|---|
-| Essentia MTG pretrained models | **CC BY-NC-SA 4.0** | discogs-effnet embedding + genre_discogs400 / danceability / mood_* heads. Fetched on first analyze, checksum-verified, cached. **Not committed.** **Non-commercial** — fine for personal DJ use; confirm before any commercial deployment. |
+| Essentia MTG pretrained models | **CC BY-NC-SA 4.0** | discogs-effnet + msd-musicnn embeddings, genre_discogs400 / danceability / mood_* / emomusic (arousal) heads. Fetched on first analyze, checksum-verified, cached. **Not committed.** **Non-commercial** — fine for personal DJ use; confirm before any commercial deployment. |
 
 ## Bundled vs fetched
 

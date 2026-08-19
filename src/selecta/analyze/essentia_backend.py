@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-from selecta.analyze import HighLevel, KeyResult, camelot_for_key, compute_energy
+from selecta.analyze import HighLevel, KeyResult, camelot_for_key
 
 __all__ = ["EssentiaError", "EssentiaKey", "EssentiaModels", "EssentiaTempo"]
 
@@ -21,6 +21,8 @@ _GENRE_INPUT = "serving_default_model_Placeholder"
 _GENRE_OUTPUT = "PartitionedCall:0"
 _HEAD_INPUT = "model/Placeholder"  # 2-class mood/danceability heads
 _HEAD_OUTPUT = "model/Softmax"
+_MUSICNN_EMBEDDINGS_OUTPUT = "model/dense/BiasAdd"
+_EMOTION_OUTPUT = "model/Identity"  # regression head: (valence, arousal), 1..9
 
 _MODEL_SAMPLE_RATE = 16000
 
@@ -156,16 +158,23 @@ class EssentiaModels:
         audio = es.MonoLoader(filename=str(path), sampleRate=_MODEL_SAMPLE_RATE)()
 
         loudness = self._loudness(audio)
+        arousal = self._predict_arousal(es, models, audio)
         embeddings = self._embeddings(es, models, audio)
         if len(embeddings) == 0:
-            # Clip too short for even one EffNet patch — the heads have nothing to
-            # classify. Energy (from loudness) is still meaningful; the rest is None.
-            return HighLevel(energy=compute_energy(loudness_db=loudness))
+            # Clip too short for even one EffNet patch — the heads have nothing
+            # to classify; the Analyzer derives energy from what we do have.
+            return HighLevel(arousal=arousal, loudness_db=loudness)
         danceability = self._predict_danceability(es, models, embeddings)
         genre = self._predict_genre(es, models, embeddings)
-        mood = self._predict_mood(es, models, embeddings)
-        energy = compute_energy(loudness_db=loudness, danceability=danceability)
-        return HighLevel(genre=genre, mood=mood, danceability=danceability, energy=energy)
+        mood_scores = self._predict_mood_scores(es, models, embeddings)
+        return HighLevel(
+            genre=genre,
+            mood=_mood_label_from_scores(mood_scores),
+            danceability=danceability,
+            aggressive=mood_scores.get("mood_aggressive"),
+            arousal=arousal,
+            loudness_db=loudness,
+        )
 
     # -- Essentia-dependent inference (needs native models) ----------------- #
 
@@ -189,9 +198,9 @@ class EssentiaModels:
         mean = _mean_over_patches(predict(embeddings))
         return _genre_label_from_probs(mean, self._genre_class_labels(models))
 
-    def _predict_mood(  # pragma: no cover
+    def _predict_mood_scores(  # pragma: no cover
         self, es: Any, models: dict[str, Path], embeddings: Any
-    ) -> str | None:
+    ) -> dict[str, float]:
         from selecta.models_cache import MOOD_MODELS
 
         scores: dict[str, float] = {}
@@ -200,7 +209,7 @@ class EssentiaModels:
                 graphFilename=str(models[family]), input=_HEAD_INPUT, output=_HEAD_OUTPUT
             )
             scores[family] = _positive_prob(_mean_over_patches(predict(embeddings)))
-        return _mood_label_from_scores(scores)
+        return scores
 
     def _predict_danceability(  # pragma: no cover
         self, es: Any, models: dict[str, Path], embeddings: Any
@@ -211,6 +220,25 @@ class EssentiaModels:
             graphFilename=str(models[DANCEABILITY_MODEL]), input=_HEAD_INPUT, output=_HEAD_OUTPUT
         )
         return _positive_prob(_mean_over_patches(predict(embeddings)))
+
+    def _predict_arousal(  # pragma: no cover
+        self, es: Any, models: dict[str, Path], audio: Any
+    ) -> float | None:
+        """emoMusic arousal (1..9) — runs on MusiCNN embeddings, not EffNet ones."""
+        from selecta.models_cache import AROUSAL_MODEL, MUSICNN_EMBEDDING_MODEL
+
+        extractor = es.TensorflowPredictMusiCNN(
+            graphFilename=str(models[MUSICNN_EMBEDDING_MODEL]),
+            output=_MUSICNN_EMBEDDINGS_OUTPUT,
+        )
+        embeddings = extractor(audio)
+        if len(embeddings) == 0:
+            return None
+        predict = es.TensorflowPredict2D(
+            graphFilename=str(models[AROUSAL_MODEL]), input=_HEAD_INPUT, output=_EMOTION_OUTPUT
+        )
+        mean = _mean_over_patches(predict(embeddings))  # (valence, arousal)
+        return float(mean[1]) if len(mean) == 2 else None
 
     def _loudness(self, audio: Any) -> float | None:  # pragma: no cover - trivial wrapper
         return _rms_dbfs(audio)

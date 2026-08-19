@@ -20,6 +20,7 @@ from selecta.analyze import (
     build_analyzer,
     camelot_for_key,
     compute_energy,
+    energy_from_arousal,
 )
 from selecta.analyze.keyfinder_backend import KeyfinderCliKey, KeyfinderError
 from selecta.db import Database, TrackStatus
@@ -67,18 +68,58 @@ def test_camelot_rejects_garbage(garbage: str) -> None:
 
 def test_energy_bounds() -> None:
     assert compute_energy(loudness_db=-60.0) == 1
-    assert compute_energy(loudness_db=0.0) == 5
     assert compute_energy() == 1  # no inputs -> floor
+    assert compute_energy(bpm=175, aggressive=1.0, danceability=1.0, loudness_db=-4.0) == 5
 
 
-def test_energy_is_in_range_for_mixed_inputs() -> None:
-    e = compute_energy(loudness_db=-12.0, danceability=0.7, spectral_centroid_hz=3000.0)
-    assert 1 <= e <= 5
+def test_energy_genre_anchors() -> None:
+    # Soft pop ≈ 1-2, chill house ≈ 3, peak house ≈ 4, hard techno / DnB = 5.
+    soft_pop = compute_energy(bpm=100, aggressive=0.05, danceability=0.6, loudness_db=-9)
+    chill_house = compute_energy(bpm=122, aggressive=0.15, danceability=0.85, loudness_db=-8)
+    peak_house = compute_energy(bpm=128, aggressive=0.45, danceability=0.95, loudness_db=-6.5)
+    hard_techno = compute_energy(bpm=142, aggressive=0.85, danceability=0.95, loudness_db=-5)
+    dnb = compute_energy(bpm=174, aggressive=0.8, danceability=0.85, loudness_db=-6)
+    assert soft_pop <= 2
+    assert chill_house == 3
+    assert peak_house == 4
+    assert hard_techno == 5 and dnb == 5
+
+
+def test_energy_from_arousal_linear_bins() -> None:
+    # Linear 1-9 -> 1-5: boundaries at arousal 2/4/6/8, clamped outside range.
+    assert energy_from_arousal(1.0) == 1
+    assert energy_from_arousal(1.9) == 1
+    assert energy_from_arousal(2.1) == 2
+    assert energy_from_arousal(5.0) == 3
+    assert energy_from_arousal(7.9) == 4
+    assert energy_from_arousal(8.2) == 5
+    assert energy_from_arousal(9.0) == 5
+    assert energy_from_arousal(0.0) == 1  # out-of-range input clamps
+    assert energy_from_arousal(12.0) == 5
+
+
+def test_analyzer_prefers_arousal_over_composite() -> None:
+    class _High:
+        def high_level(self, path: Path) -> HighLevel:
+            # Composite ingredients scream 5, arousal says low -> arousal wins.
+            return HighLevel(danceability=1.0, aggressive=1.0, arousal=2.5, loudness_db=-4.0)
+
+    result = Analyzer(version="2", high_level=_High()).analyze(Path("x.flac"))
+    assert result.energy == 2
+
+
+def test_analyzer_composite_fallback_without_arousal() -> None:
+    class _High:
+        def high_level(self, path: Path) -> HighLevel:
+            return HighLevel(danceability=1.0, aggressive=1.0, loudness_db=-4.0)
+
+    result = Analyzer(version="2", high_level=_High()).analyze(Path("x.flac"))
+    assert result.energy == 5
 
 
 def test_energy_renormalizes_missing_components() -> None:
-    # danceability alone at 1.0 should still reach the top of the scale.
-    assert compute_energy(danceability=1.0) == 5
+    # aggressive alone at 1.0 should still reach the top of the scale.
+    assert compute_energy(aggressive=1.0) == 5
 
 
 # --------------------------------------------------------------------------- #
@@ -341,7 +382,7 @@ def test_mean_over_patches_reduces_axis0() -> None:
 
 
 def test_loudness_feeds_energy_composite() -> None:
-    # A loud, danceable track should land high on the 1-5 energy scale.
+    # A loud, danceable track should land somewhere valid on the 1-5 scale.
     energy = compute_energy(loudness_db=_rms_dbfs([0.5] * 1000), danceability=0.9)
     assert 1 <= energy <= 5
 
@@ -376,4 +417,7 @@ def test_essentia_high_level_on_synthetic_clip(make_clip, tmp_path: Path) -> Non
     assert high.genre is None or isinstance(high.genre, str)
     assert high.mood is None or isinstance(high.mood, str)
     assert high.danceability is None or 0.0 <= high.danceability <= 1.0
-    assert high.energy is not None and 1 <= high.energy <= 10
+    assert high.energy is None  # energy is composed in the Analyzer, not here
+    assert high.arousal is not None and 1.0 <= high.arousal <= 9.0
+    assert high.loudness_db is not None and -90.0 <= high.loudness_db <= 0.0
+    assert energy_from_arousal(high.arousal) in range(1, 6)

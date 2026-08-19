@@ -40,8 +40,9 @@ def test_docs_pages_exist_with_headings() -> None:
 
 def test_analysis_doc_documents_energy_formula() -> None:
     text = (ROOT / "docs" / "analysis.md").read_text()
-    assert "Energy formula" in text
-    assert "loudness_db + 60" in text  # the documented normalization
+    assert "arousal" in text  # the primary model-based energy source
+    assert "energy_from_arousal" in text
+    assert "loudness_db + 16" in text  # the fallback composite's club window
     assert "Reload Tags" in text  # rekordbox workflow merged in
 
 

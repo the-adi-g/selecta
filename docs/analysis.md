@@ -11,7 +11,7 @@ local analysis of the audio.
 | BPM | Essentia `RhythmExtractor2013` | `analysis.bpm` |
 | Key | `keyfinder-cli` (subprocess) → Camelot | falls back to Essentia `KeyExtractor` automatically if missing |
 | Genre / Mood / Danceability | Essentia MTG pretrained models | models fetched + cached on first run |
-| Energy (1–5) | composite (below) | derived, not a model output; doubles as the star rating |
+| Energy (1–5) | Essentia emoMusic arousal model | model-predicted; falls back to a composite; doubles as the star rating |
 
 Results are cached in SQLite keyed to the track's content hash and recomputed
 only when `analysis.analyzer_version` changes.
@@ -30,7 +30,11 @@ labels. Per-patch predictions are reduced by mean.
   acoustic`); the head with the highest positive probability wins and its label
   feeds the mood vocabulary.
 - **Danceability** — `danceability` head; the danceable-class probability (0..1)
-  feeds the energy composite.
+  feeds the fallback energy composite.
+- **Arousal** — the `emomusic` music-emotion regression head predicts
+  `(valence, arousal)` on a 1–9 scale. It runs on a second, smaller embedding
+  model (**MSD-MusiCNN**) rather than EffNet — the only feature that does.
+  Arousal is the primary energy signal (below).
 
 All heads are fetched + checksum-verified + cached on first analyze (see
 `selecta.models_cache`). The models are **CC BY-NC-SA 4.0** (non-commercial) —
@@ -43,26 +47,36 @@ Bb→A#) so different backends' spellings agree, then mapped to the Camelot whee
 Examples: `C major → 8B`, `A minor → 8A`, `F#m → 11A`, `Bbm → 3A`. Unrecognised
 input yields no Camelot code rather than a guess.
 
-## Energy formula
+## Energy
 
 Energy is an integer **1–5** — the same scale as the star rating written to
-files — from a weighted composite. Each input is
-normalized to `0..1`, weighted, and any missing input drops out (the remaining
-weights renormalize):
+files. The primary source is the **emoMusic arousal model** (arousal is the
+music-emotion-research term for perceived intensity — the dimension DJ "energy"
+scales like Mixed In Key's are built on). The 1–9 arousal prediction maps
+linearly onto 1–5 with bin boundaries at arousal 2/4/6/8
+(`selecta.analyze.energy_from_arousal`). The mapping is deliberately
+uncalibrated for now; rescale against the library's real distribution if it
+clusters.
+
+When the arousal model is unavailable, a transparent composite takes over
+(`selecta.analyze.compute_energy`), anchored so a soft pop song ≈ 1 and hard
+techno / intense drum'n'bass ≈ 5. Each input is normalized to `0..1`, weighted,
+and any missing input drops out (the remaining weights renormalize):
 
 | Input | Normalization | Weight |
 |---|---|---|
-| Loudness (dB) | `(loudness_db + 60) / 60`, clamped | 0.5 |
-| Danceability | already `0..1`, clamped | 0.3 |
-| Spectral centroid (Hz) | `centroid / 8000`, clamped | 0.2 |
+| BPM | `(bpm − 85) / 90`, clamped (85 → 0, 175+ → 1) | 0.35 |
+| Aggressiveness (`mood_aggressive` prob.) | already `0..1` | 0.30 |
+| Danceability | already `0..1` | 0.20 |
+| Loudness (dB) | `(loudness_db + 16) / 12`, clamped (club window −16…−4 dBFS) | 0.15 |
 
 ```
 score  = Σ(value · weight) / Σ(weight present)        # 0..1
-energy = clamp(round(1 + score · 4), 1, 5)
+energy = 1 + one per threshold crossed at 0.22 / 0.38 / 0.54 / 0.70
 ```
 
-So `-60 dB` → energy 1, `0 dB` → energy 5. With no inputs available the energy
-floors at 1. (Implemented in `selecta.analyze.compute_energy`.)
+Loudness gets the *smallest* weight on purpose: modern masters are all loud, so
+it separates almost nothing. With no inputs at all the energy floors at 1.
 
 ## Controlled vocabulary
 
