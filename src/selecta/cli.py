@@ -26,7 +26,7 @@ from selecta.config import (
     load_watchlist,
     resolve_paths,
 )
-from selecta.db import Database, TrackStatus
+from selecta.db import Database, SourceChannel, TrackStatus
 
 app = typer.Typer(
     name=APP_NAME,
@@ -165,6 +165,8 @@ import into rekordbox (manual, by design).
   already done is skipped.
 - `{APP_NAME} history --since 7d` — what changed: new tracks, removals,
   playlist changes.
+- `{APP_NAME} prune` — optional cleanup: deletes local files for tracks you
+  removed from your Spotify playlists (asks first; never touches imports).
 - Files land in your configured library path, named
   `{{artist}} - {{title}}` by default (see `settings.yaml`).
 
@@ -679,6 +681,61 @@ def import_cmd(
             _do_dedup(db)
             _do_analyze(db, app_ctx, settings=settings)
             _do_tag(db, settings=settings)
+
+
+@app.command()
+def prune(
+    ctx: typer.Context,
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Delete without asking for confirmation.")
+    ] = False,
+) -> None:
+    """Delete local files for tracks removed from their Spotify feeds.
+
+    Only tracks with NO remaining active playlist membership are touched, and
+    only when a removal came from a Spotify feed (playlist / liked / top).
+    Manual imports are never pruned. Optional by design: nothing runs this
+    for you — deleting synced-away files is always an explicit decision.
+    """
+    from selecta.feeds import FeedKind, resolve_feed
+    from selecta.library import reconcile
+
+    app_ctx = _ctx(ctx)
+
+    def _is_spotify_feed(source: str) -> bool:
+        feed = resolve_feed(source)
+        return feed is not None and feed.kind in (
+            FeedKind.SPOTIFY_PLAYLIST, FeedKind.SPOTIFY_LIKED, FeedKind.SPOTIFY_TOP
+        )
+
+    with _open_db(app_ctx) as db:
+        candidates = [
+            track
+            for track, sources in db.removed_only_tracks()
+            if track.channel != SourceChannel.IMPORT.value
+            and any(_is_spotify_feed(s) for s in sources)
+        ]
+        if not candidates:
+            console.print("Nothing to prune — no fully-removed Spotify-synced tracks.")
+            return
+        console.print(f"[yellow]{len(candidates)} track(s)[/yellow] were removed from their "
+                      "Spotify feeds and belong to no other playlist:")
+        for track in candidates:
+            who = f"{track.artist} - {track.title}" if track.artist else (track.title or "?")
+            console.print(f"  • {who}  [dim]{track.filepath}[/dim]")
+        if not yes and not typer.confirm("Delete these files?"):
+            console.print("Aborted — nothing deleted.")
+            raise typer.Exit(code=1)
+        deleted = 0
+        for track in candidates:
+            path = Path(track.filepath)
+            if path.exists():
+                path.unlink()
+                deleted += 1
+        gone = reconcile(db)
+        console.print(f"[green]Pruned:[/green] {deleted} file(s) deleted, "
+                      f"{len(gone.forgotten)} track(s) forgotten "
+                      f"(see '{APP_NAME} history').")
 
 
 @app.command()

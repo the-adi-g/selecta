@@ -8,10 +8,11 @@
 ![Platform: Linux | macOS](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey.svg)
 
 `selecta` is a command-line tool that automates a DJ's collection pipeline. You
-point it at Spotify playlists; it downloads the tracks from Soulseek,
-deduplicates and organizes them, analyzes BPM / key / energy / genre / mood
-locally, and writes those values into the file tags rekordbox reads. The only
-manual step is the final rekordbox import.
+point it at Spotify playlists (or your Liked Songs, a plain `.txt` list, or a
+folder of your own files); it downloads what's missing from Soulseek,
+deduplicates and organizes everything, analyzes BPM / key / energy / genre /
+mood locally, and writes those values into the file tags rekordbox reads. The
+only manual step is the final rekordbox import.
 
 It runs unattended on a timer, keeps its state in a local SQLite database, and is
 **idempotent** — re-running never repeats work that's already done.
@@ -20,8 +21,11 @@ New here? `selecta guide` walks you through everything.
 
 ## Features
 
-- 🎵 **Watch Spotify playlists** — re-polled every run; new adds flow in
-  automatically. One-off tracks go through `selecta enqueue "Artist - Title"`.
+- 🎵 **Watch feeds** — Spotify playlists, `spotify:liked` / `spotify:top`
+  (one-time `spotify-auth`), or local `.txt` lists; all re-polled every run so
+  new adds flow in automatically. One-offs via `selecta enqueue "Artist - Title"`.
+- 📥 **Bring your own files** — `selecta import` (or a watched inbox folder)
+  moves Bandcamp buys and rips into the same dedup/analyze/tag pipeline.
 - ⬇️ **Soulseek downloads** via the external `sockseek` tool (formerly `sldl`),
   auto-installed at `init` / `doctor` / first sync — including inside Docker.
 - 🧹 **Smart library** — content-hash dedup, prefer-lossless, optional WAV → FLAC.
@@ -30,6 +34,8 @@ New here? `selecta guide` walks you through everything.
 - 🏷️ **rekordbox-ready tags** — format-aware writing (MP3/FLAC/M4A) into the exact
   fields rekordbox exposes as sortable columns; playlist names ride in Grouping.
 - ♻️ **Idempotent & resumable** — content-hash keyed; safe to re-run any time.
+- 📒 **History & housekeeping** — `selecta history` shows what changed and when;
+  opt-in `selecta prune` deletes local files for tracks you removed on Spotify.
 - ⏱️ **Unattended** — ships systemd/launchd units and a Docker image.
 
 ## How it works
@@ -162,6 +168,7 @@ selecta run         # sync → dedup → analyze → tag
 | `tag` | Write analysis into file tags (the fields rekordbox reads). |
 | `status` | Counts by status, last sync, backlog, queue. |
 | `history` | What changed: adds, removals, better-copy replacements, playlist changes (`--since 7d`). |
+| `prune` | Opt-in: delete local files for tracks removed from their Spotify feeds (asks first; `--yes` skips; never touches manual imports or tracks still in another playlist). |
 | `run` | Chain `sync → poll → drain → inbox import → dedup → analyze → tag` (what the scheduler calls). |
 
 Global flags: `--config <dir>`, `--data <dir>`, `--verbose`, `--log-file`.

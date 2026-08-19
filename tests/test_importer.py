@@ -171,3 +171,95 @@ def test_import_cli_missing_path_exits_2(tmp_path: Path) -> None:
     result = runner.invoke(app, [*flags, "import", str(tmp_path / "nope.flac")])
     assert result.exit_code == 2
     assert "Not found" in result.output
+
+
+# --------------------------------------------------------------------------- #
+# prune
+# --------------------------------------------------------------------------- #
+
+
+def _prune_env(tmp_path: Path) -> tuple[Path, list[str]]:
+    config = tmp_path / "config"
+    data = tmp_path / "data"
+    config.mkdir()
+    (config / "settings.yaml").write_text(
+        f"library:\n  path: {tmp_path / 'lib'}\n", encoding="utf-8"
+    )
+    return data, ["--config", str(config), "--data", str(data)]
+
+
+def test_prune_deletes_only_fully_removed_spotify_tracks(tmp_path: Path) -> None:
+    data, flags = _prune_env(tmp_path)
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    db = Database.open(data / "pipeline.db")
+
+    def _track(name: str, content: bytes) -> int:
+        path = lib / name
+        path.write_bytes(content)
+        return db.upsert_track(content_hash=hash_file(path), filepath=str(path),
+                               artist="A", title=name)
+
+    spotify_pid = db.upsert_playlist("https://open.spotify.com/playlist/p1", "Inbox")
+    txt_pid = db.upsert_playlist(str(tmp_path / "l.txt"), "l")
+    manual_pid = db.upsert_playlist("manual:Wedding", "Wedding")
+
+    # 1: removed from spotify, no other membership -> pruned.
+    gone = _track("gone.flac", b"GONE")
+    db.add_membership(spotify_pid, gone)
+    db.mark_membership_removed(spotify_pid, gone)
+    # 2: removed from spotify but still in a manual playlist -> kept.
+    kept_active = _track("kept-active.flac", b"ACTIVE")
+    db.add_membership(spotify_pid, kept_active)
+    db.add_membership(manual_pid, kept_active)
+    db.mark_membership_removed(spotify_pid, kept_active)
+    # 3: removed from a txt list only -> not a spotify removal, kept.
+    kept_txt = _track("kept-txt.flac", b"TXT")
+    db.add_membership(txt_pid, kept_txt)
+    db.mark_membership_removed(txt_pid, kept_txt)
+    # 4: manual import removed from spotify -> channel guard keeps it.
+    kept_import = lib / "kept-import.flac"
+    kept_import.write_bytes(b"IMP")
+    imp = db.upsert_track(content_hash=hash_file(kept_import), filepath=str(kept_import),
+                          artist="A", title="imp", channel=SourceChannel.IMPORT)
+    db.add_membership(spotify_pid, imp)
+    db.mark_membership_removed(spotify_pid, imp)
+    db.close()
+
+    result = runner.invoke(app, [*flags, "prune", "--yes"])
+    assert result.exit_code == 0, result.output
+    assert "1 track(s)" in result.output and "Pruned" in result.output
+    assert not (lib / "gone.flac").exists()
+    assert (lib / "kept-active.flac").exists()
+    assert (lib / "kept-txt.flac").exists()
+    assert kept_import.exists()
+
+    check = Database.open(data / "pipeline.db")
+    assert check.get_track(gone) is None  # forgotten
+    assert check.get_track(kept_active) is not None
+
+
+def test_prune_nothing_to_do(tmp_path: Path) -> None:
+    _data, flags = _prune_env(tmp_path)
+    result = runner.invoke(app, [*flags, "prune", "--yes"])
+    assert result.exit_code == 0
+    assert "Nothing to prune" in result.output
+
+
+def test_prune_aborts_without_confirmation(tmp_path: Path) -> None:
+    data, flags = _prune_env(tmp_path)
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    db = Database.open(data / "pipeline.db")
+    path = lib / "gone.flac"
+    path.write_bytes(b"GONE")
+    tid = db.upsert_track(content_hash=hash_file(path), filepath=str(path),
+                          artist="A", title="gone")
+    pid = db.upsert_playlist("https://open.spotify.com/playlist/p1", "Inbox")
+    db.add_membership(pid, tid)
+    db.mark_membership_removed(pid, tid)
+    db.close()
+
+    result = runner.invoke(app, [*flags, "prune"], input="n\n")
+    assert result.exit_code == 1
+    assert path.exists()  # nothing deleted

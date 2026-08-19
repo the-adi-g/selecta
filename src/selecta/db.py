@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -11,6 +12,8 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+
+_log = logging.getLogger(__name__)
 
 __all__ = [
     "Analysis",
@@ -323,7 +326,10 @@ def _set_version(conn: sqlite3.Connection, version: int) -> None:
 def migrate(conn: sqlite3.Connection) -> int:
     """Apply any pending migrations in order. Returns the resulting version."""
     current = _current_version(conn)
+    if current < len(_MIGRATIONS):
+        _log.info("migrating database schema v%d -> v%d", current, len(_MIGRATIONS))
     for index in range(current, len(_MIGRATIONS)):
+        _log.debug("applying migration %s", _MIGRATIONS[index].__name__)
         _MIGRATIONS[index](conn)
         _set_version(conn, index + 1)
     conn.commit()
@@ -671,6 +677,36 @@ class Database:
             track = _to_track_from_dict(d)
             out.append((name, track))
         return out
+
+    def removed_only_tracks(self) -> list[tuple[Track, list[str]]]:
+        """Tracks with >=1 removed membership and NO active membership left.
+
+        Returns each track with the ``playlists.source`` of every playlist it
+        was removed from — callers decide which sources justify deletion.
+        """
+        rows = self.conn.execute(
+            """
+            SELECT t.*, p.source AS playlist_source
+            FROM tracks t
+            JOIN playlist_tracks pt ON pt.track_id = t.id AND pt.removed_at IS NOT NULL
+            JOIN playlists p ON p.id = pt.playlist_id
+            WHERE NOT EXISTS (
+                SELECT 1 FROM playlist_tracks live
+                WHERE live.track_id = t.id AND live.removed_at IS NULL
+            )
+            ORDER BY t.artist, t.title
+            """
+        ).fetchall()
+        by_id: dict[int, tuple[Track, list[str]]] = {}
+        for row in rows:
+            d = dict(row)
+            source = d.pop("playlist_source")
+            entry = by_id.get(d["id"])
+            if entry is None:
+                by_id[d["id"]] = (_to_track_from_dict(d), [source])
+            else:
+                entry[1].append(source)
+        return list(by_id.values())
 
     def tracks_in_playlist(self, playlist_id: int) -> list[Track]:
         rows = self.conn.execute(
