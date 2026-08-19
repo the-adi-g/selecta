@@ -309,17 +309,32 @@ def _utcnow() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+# How long a writer waits for a competing one before raising "database is
+# locked". A scheduled `run` and a manual CLI invocation overlap routinely, and
+# the loser should queue rather than fail the whole pipeline.
+_BUSY_TIMEOUT_MS = 10_000
+
+
 def connect(path: Path | str) -> sqlite3.Connection:
     """Open a connection with foreign keys on and row access by name.
 
     ``:memory:`` is accepted for tests. The parent directory is created for
     on-disk databases.
+
+    On-disk databases run in WAL mode with ``synchronous=NORMAL``: the pipeline
+    writes a row per downloaded, analyzed, and tagged track, and the rollback
+    journal's fsync-per-commit dominated bulk ingest. WAL also lets `status`
+    read while a `run` writes. Neither pragma applies to ``:memory:``.
     """
     if path != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
+    if path != ":memory:":
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
     return conn
 
 
@@ -355,6 +370,7 @@ class Database:
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
+        self._batching = False
         migrate(self.conn)
 
     @classmethod
@@ -379,6 +395,38 @@ class Database:
         except Exception:
             self.conn.rollback()
             raise
+
+    @contextmanager
+    def batch(self) -> Iterator[None]:
+        """Group many writes into a single transaction.
+
+        Every write below commits on its own, which is right for the one-shot
+        CLI paths but wasteful in a loop over a whole feed. Inside this block
+        those commits are suppressed and one happens at the end; an exception
+        rolls the batch back.
+
+        Only use it where the work is cheap to redo — the caller re-runs the
+        whole batch on the next pass. Ingest, analysis, and tagging deliberately
+        stay per-row: they move files or spend minutes of CPU, so losing a
+        batch's worth would cost more than the commits save.
+        """
+        if self._batching:  # nested: the outermost block owns the commit
+            yield
+            return
+        self._batching = True
+        try:
+            yield
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        finally:
+            self._batching = False
+
+    def _commit(self) -> None:
+        """Commit, unless a :meth:`batch` is in progress and owns the commit."""
+        if not self._batching:
+            self.conn.commit()
 
     # -- tracks ----------------------------------------------------------- #
 
@@ -433,7 +481,7 @@ class Database:
                 artist=artist,
                 detail=f"channel={channel_val}",
             )
-        self.conn.commit()
+        self._commit()
         return track_id
 
     # -- events ------------------------------------------------------------ #
@@ -487,7 +535,7 @@ class Database:
             """,
             (title, artist, album, isrc, track_id),
         )
-        self.conn.commit()
+        self._commit()
 
     def update_track_file(
         self, track_id: int, *, filepath: str, content_hash: str, format: str | None
@@ -503,12 +551,12 @@ class Database:
                 "UPDATE tracks SET filepath = ?, content_hash = ?, format = ? WHERE id = ?",
                 (filepath, content_hash, format, track_id),
             )
-            self.conn.commit()
+            self._commit()
             return True
         except sqlite3.IntegrityError:
             self.conn.rollback()
             self.conn.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
-            self.conn.commit()
+            self._commit()
             return False
 
     def get_track_by_hash(self, content_hash: str) -> Track | None:
@@ -520,7 +568,7 @@ class Database:
     def set_status(self, track_id: int, status: TrackStatus | str) -> None:
         status_val = status.value if isinstance(status, TrackStatus) else status
         self.conn.execute("UPDATE tracks SET status = ? WHERE id = ?", (status_val, track_id))
-        self.conn.commit()
+        self._commit()
 
     def tracks_by_status(self, status: TrackStatus | str) -> list[Track]:
         status_val = status.value if isinstance(status, TrackStatus) else status
@@ -569,7 +617,7 @@ class Database:
                 analyzer_version, _utcnow(),
             ),
         )
-        self.conn.commit()
+        self._commit()
 
     def get_analysis(self, track_id: int) -> Analysis | None:
         row = self.conn.execute(
@@ -604,14 +652,14 @@ class Database:
             (source, name),
         )
         playlist_id = int(cur.fetchone()[0])
-        self.conn.commit()
+        self._commit()
         return playlist_id
 
     def mark_playlist_synced(self, playlist_id: int) -> None:
         self.conn.execute(
             "UPDATE playlists SET last_synced = ? WHERE id = ?", (_utcnow(), playlist_id)
         )
-        self.conn.commit()
+        self._commit()
 
     def add_membership(self, playlist_id: int, track_id: int) -> None:
         """Record that a track belongs to a playlist (idempotent).
@@ -634,7 +682,7 @@ class Database:
         )
         if prior is None or prior["removed_at"] is not None:
             self._record_membership_event(EventKind.MEMBERSHIP_ADDED, playlist_id, track_id)
-        self.conn.commit()
+        self._commit()
 
     def mark_membership_removed(self, playlist_id: int, track_id: int) -> None:
         """Flag that the playlist no longer contains this track (file stays)."""
@@ -651,7 +699,7 @@ class Database:
         )
         if prior is not None and prior["removed_at"] is None:
             self._record_membership_event(EventKind.MEMBERSHIP_REMOVED, playlist_id, track_id)
-        self.conn.commit()
+        self._commit()
 
     def _record_membership_event(
         self, kind: EventKind, playlist_id: int, track_id: int
@@ -737,7 +785,7 @@ class Database:
             "INSERT INTO sync_runs (started_at) VALUES (?) RETURNING id", (_utcnow(),)
         )
         run_id = int(cur.fetchone()[0])
-        self.conn.commit()
+        self._commit()
         return run_id
 
     def finish_sync_run(self, run_id: int, *, added: int, failed: int) -> None:
@@ -745,7 +793,7 @@ class Database:
             "UPDATE sync_runs SET finished_at = ?, added = ?, failed = ? WHERE id = ?",
             (_utcnow(), added, failed, run_id),
         )
-        self.conn.commit()
+        self._commit()
 
     def last_sync_run(self) -> SyncRun | None:
         row = self.conn.execute(
@@ -786,7 +834,7 @@ class Database:
              status_val, _utcnow(), note, playlist_id, isrc),
         )
         queue_id = int(cur.fetchone()[0])
-        self.conn.commit()
+        self._commit()
         return queue_id
 
     def get_queue_item(self, queue_id: int) -> QueueItem | None:
@@ -819,7 +867,7 @@ class Database:
             self.conn.execute(
                 "UPDATE queue SET status = ?, note = ? WHERE id = ?", (status_val, note, queue_id)
             )
-        self.conn.commit()
+        self._commit()
 
     def queue_status_counts(self) -> dict[str, int]:
         counts = {s.value: 0 for s in QueueStatus}

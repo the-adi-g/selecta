@@ -208,3 +208,73 @@ def test_migrations_registered_in_numeric_order() -> None:
 
     names = [fn.__name__ for fn in _MIGRATIONS]
     assert names == sorted(names), names
+
+
+# --------------------------------------------------------------------------- #
+# Connection pragmas + batched writes
+# --------------------------------------------------------------------------- #
+
+
+def test_on_disk_connection_uses_wal_and_a_busy_timeout(tmp_path: Path) -> None:
+    """WAL + a busy timeout let a scheduled run and a manual CLI call coexist."""
+    conn = connect(tmp_path / "pipeline.db")
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+    assert conn.execute("PRAGMA busy_timeout").fetchone()[0] > 0
+    assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    conn.close()
+
+
+def test_memory_connection_skips_wal(tmp_path: Path) -> None:
+    # WAL needs a file; :memory: must not be asked for it.
+    conn = connect(":memory:")
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "memory"
+    conn.close()
+
+
+def test_batch_commits_once_at_the_end(tmp_path: Path) -> None:
+    db = Database.open(tmp_path / "p.db")
+    reader = connect(tmp_path / "p.db")
+    with db.batch():
+        db.upsert_track(content_hash="a", filepath="/a.flac")
+        db.upsert_track(content_hash="b", filepath="/b.flac")
+        # Uncommitted: a separate connection must not see the rows yet.
+        assert reader.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 0
+    assert reader.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 2
+    reader.close()
+    db.close()
+
+
+def test_batch_rolls_back_on_error(tmp_path: Path) -> None:
+    db = Database.open(tmp_path / "p.db")
+    db.upsert_track(content_hash="keep", filepath="/keep.flac")
+    with pytest.raises(RuntimeError):
+        with db.batch():
+            db.upsert_track(content_hash="dropped", filepath="/dropped.flac")
+            raise RuntimeError("boom")
+    assert db.get_track_by_hash("dropped") is None
+    assert db.get_track_by_hash("keep") is not None
+    db.close()
+
+
+def test_batch_nests_without_committing_early(tmp_path: Path) -> None:
+    """poll_playlists batches around enqueue, which may batch again."""
+    db = Database.open(tmp_path / "p.db")
+    reader = connect(tmp_path / "p.db")
+    with db.batch():
+        with db.batch():
+            db.upsert_track(content_hash="a", filepath="/a.flac")
+        # The inner block must not have committed — the outer one owns it.
+        assert reader.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 0
+    assert reader.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
+    reader.close()
+    db.close()
+
+
+def test_writes_commit_immediately_outside_a_batch(tmp_path: Path) -> None:
+    """Per-write durability stays the default; batching is opt-in."""
+    db = Database.open(tmp_path / "p.db")
+    reader = connect(tmp_path / "p.db")
+    db.upsert_track(content_hash="a", filepath="/a.flac")
+    assert reader.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
+    reader.close()
+    db.close()

@@ -244,34 +244,41 @@ def poll_playlists(
         _log.info("polled %s: %d track(s) listed", feed.source, len(tracks))
         playlist_id = db.upsert_playlist(feed.source, entry.name or feed.default_name)
         matched_ids: set[int] = set()
-        for st in tracks:
-            result = enqueue(
-                db,
-                raw_input=f"{st.artist} - {st.title}" if st.artist else st.title,
-                channel=feed.channel,
-                playlist_id=playlist_id,
-                resolved_artist=st.artist or None,
-                resolved_title=st.title,
-                spotify_uri=st.uri,
-                isrc=st.isrc,
-                index=index,
-            )
-            if result.outcome == "queued":
-                summary.queued += 1
-            else:
-                summary.duplicates += 1
-                if result.track_id is not None:
-                    matched_ids.add(result.track_id)
-        # Members no longer in the listing: keep the file, flag the membership
-        # so `status` can report "removed from playlist, still local".
-        for member in db.tracks_in_playlist(playlist_id):
-            if member.id not in matched_ids:
-                _log.info(
-                    "poll: %s - %s no longer in %s; marking membership removed",
-                    member.artist, member.title, feed.source,
+        # One transaction per feed: queue rows and membership flags are all
+        # re-derived from the same listing if this batch is rolled back.
+        with db.batch():
+            for spotify_track in tracks:
+                result = enqueue(
+                    db,
+                    raw_input=(
+                        f"{spotify_track.artist} - {spotify_track.title}"
+                        if spotify_track.artist
+                        else spotify_track.title
+                    ),
+                    channel=feed.channel,
+                    playlist_id=playlist_id,
+                    resolved_artist=spotify_track.artist or None,
+                    resolved_title=spotify_track.title,
+                    spotify_uri=spotify_track.uri,
+                    isrc=spotify_track.isrc,
+                    index=index,
                 )
-                db.mark_membership_removed(playlist_id, member.id)
-        db.mark_playlist_synced(playlist_id)
+                if result.outcome == "queued":
+                    summary.queued += 1
+                else:
+                    summary.duplicates += 1
+                    if result.track_id is not None:
+                        matched_ids.add(result.track_id)
+            # Members no longer in the listing: keep the file, flag the membership
+            # so `status` can report "removed from playlist, still local".
+            for member in db.tracks_in_playlist(playlist_id):
+                if member.id not in matched_ids:
+                    _log.info(
+                        "poll: %s - %s no longer in %s; marking membership removed",
+                        member.artist, member.title, feed.source,
+                    )
+                    db.mark_membership_removed(playlist_id, member.id)
+            db.mark_playlist_synced(playlist_id)
     return summary
 
 

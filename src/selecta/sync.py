@@ -615,7 +615,29 @@ def download_source(
     if not index_path.exists():
         return DownloadResult(added, failed, returncode, track_ids)
 
-    for item in parse_index(index_path.read_text(encoding="utf-8")):
+    entries = parse_index(index_path.read_text(encoding="utf-8"))
+    # One transaction for the whole index: the rows only record files sockseek
+    # already wrote, so a rolled-back batch is re-derived on the next run.
+    with db.batch():
+        added, failed, track_ids = _record_index(
+            db, entries, index_path=index_path, output_dir=output_dir, playlist_id=playlist_id
+        )
+    return DownloadResult(added, failed, returncode, track_ids)
+
+
+def _record_index(
+    db: Database,
+    entries: list[IndexEntry],
+    *,
+    index_path: Path,
+    output_dir: Path,
+    playlist_id: int | None,
+) -> tuple[int, int, list[int]]:
+    """Upsert every successfully-downloaded row; return (added, failed, ids)."""
+    added = 0
+    failed = 0
+    track_ids: list[int] = []
+    for item in entries:
         if not item.succeeded:
             if item.state.lower() in _FAILURE_STATES:
                 failed += 1
@@ -647,5 +669,4 @@ def download_source(
                 db.add_membership(playlist_id, track_id)
             added += 1
             track_ids.append(track_id)
-
-    return DownloadResult(added, failed, returncode, track_ids)
+    return added, failed, track_ids
