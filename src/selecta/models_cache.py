@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.request import urlopen
 
-from selecta.hashing import hash_bytes
+from selecta.hashing import write_verified
 
 _log = logging.getLogger(__name__)
 
@@ -146,13 +146,10 @@ def ensure_model(models_dir: Path, spec: ModelSpec, *, fetch: Fetcher = _http_fe
 
     _log.info("downloading model %s (%s)", spec.name, spec.url)
     data = fetch(spec.url)
-    if spec.sha256:
-        actual = hash_bytes(data)
-        if actual != spec.sha256:
-            raise ModelCacheError(
-                f"model {spec.name} checksum mismatch: expected {spec.sha256}, got {actual}"
-            )
-    target.write_bytes(data)
+    try:
+        write_verified(target, data, expected_sha256=spec.sha256 or None)
+    except ValueError as exc:
+        raise ModelCacheError(f"model {spec.name} checksum mismatch: {exc}") from exc
     return target
 
 

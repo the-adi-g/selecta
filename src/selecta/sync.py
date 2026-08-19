@@ -18,7 +18,7 @@ from urllib.request import urlopen
 
 from selecta.config import Secrets, Settings, WatchlistEntry
 from selecta.db import Database, TrackStatus
-from selecta.hashing import hash_bytes, hash_file
+from selecta.hashing import hash_bytes, hash_file, write_verified
 
 _log = logging.getLogger(__name__)
 
@@ -183,12 +183,11 @@ def ensure_sldl(
         return target
 
     data = fetch(sldl_asset_url(plat, release))
-    if expected_sha256 is not None:
-        actual = hash_bytes(data)
-        if actual != expected_sha256:
-            raise SldlError(
-                f"sockseek asset checksum mismatch: expected {expected_sha256}, got {actual}"
-            )
+    if expected_sha256 is not None and hash_bytes(data) != expected_sha256:
+        raise SldlError(
+            f"sockseek asset checksum mismatch: expected {expected_sha256}, "
+            f"got {hash_bytes(data)}"
+        )
     _install_binary(data, plat, target)
     target.chmod(0o755)
     _remove_stale_binaries(bin_dir, keep=target)
@@ -209,7 +208,7 @@ def _install_binary(data: bytes, platform: Platform, target: Path) -> None:
     if platform.archive_ext == ".zip":
         with zipfile.ZipFile(io.BytesIO(data)) as zip_archive:
             member = _find_binary_member(zip_archive, platform.binary_name)
-            target.write_bytes(zip_archive.read(member))
+            write_verified(target, zip_archive.read(member))
         return
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar_archive:
         for tar_member in tar_archive.getmembers():
@@ -217,7 +216,7 @@ def _install_binary(data: bytes, platform: Platform, target: Path) -> None:
                 extracted = tar_archive.extractfile(tar_member)
                 if extracted is None:  # pragma: no cover - isfile() rules this out
                     break
-                target.write_bytes(extracted.read())
+                write_verified(target, extracted.read())
                 return
     raise SldlError(f"{platform.binary_name!r} not found in sockseek release archive")
 
