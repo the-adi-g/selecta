@@ -484,6 +484,17 @@ def _do_analyze(db: Database, app_ctx: AppContext, *, settings: Settings) -> Non
     console.print(f"[green]Analyzed:[/green] {summary.analyzed} ok, {summary.failed} failed.")
 
 
+def _do_import_inbox(db: Database, *, settings: Settings) -> None:
+    from selecta.importer import sweep_inbox
+
+    summary = sweep_inbox(db, settings)
+    if summary is not None and (summary.imported or summary.duplicates or summary.failed):
+        console.print(
+            f"[green]Inbox:[/green] imported {summary.imported}, "
+            f"{summary.duplicates} duplicate(s), {summary.failed} failed."
+        )
+
+
 def _do_tag(db: Database, *, settings: Settings, refresh: bool = False) -> None:
     from selecta.tag import tag_tracks
 
@@ -584,6 +595,46 @@ def status(ctx: typer.Context) -> None:
         console.print("No sync runs yet.")
 
 
+@app.command(name="import")
+def import_cmd(
+    ctx: typer.Context,
+    paths: Annotated[
+        list[Path], typer.Argument(help="Audio files or folders to move into the library.")
+    ],
+    playlist: Annotated[
+        str | None,
+        typer.Option(
+            "--playlist", "-p",
+            help="Attach imports to this named collection (shows up in Comment tags).",
+        ),
+    ] = None,
+) -> None:
+    """Move your own audio files into the library: dedup, analyze, tag."""
+    from selecta.importer import import_paths
+
+    app_ctx = _ctx(ctx)
+    settings = _settings(app_ctx)
+    missing = [p for p in paths if not p.exists()]
+    if missing:
+        console.print(f"[red]Not found:[/red] {', '.join(str(p) for p in missing)}")
+        raise typer.Exit(code=2)
+
+    with _open_db(app_ctx) as db:
+        summary = import_paths(db, settings, paths, playlist_name=playlist)
+        console.print(
+            f"Imported {summary.imported} track(s), {summary.duplicates} already in the "
+            f"library, {summary.failed} failed."
+        )
+        for name, message in summary.failures:
+            console.print(f"  [red]•[/red] {name}: {message}")
+        if playlist:
+            console.print(f"Attached to playlist '{playlist}'.")
+        if summary.imported:
+            _do_dedup(db)
+            _do_analyze(db, app_ctx, settings=settings)
+            _do_tag(db, settings=settings)
+
+
 @app.command()
 def history(
     ctx: typer.Context,
@@ -647,6 +698,7 @@ def run_all(ctx: typer.Context) -> None:
     with _open_db(app_ctx) as db:
         _do_sync(db, app_ctx, settings=settings, secrets=secrets, watchlist=watchlist)
         _do_poll_and_drain(db, app_ctx, settings=settings, secrets=secrets, watchlist=watchlist)
+        _do_import_inbox(db, settings=settings)
         _do_dedup(db)
         _do_analyze(db, app_ctx, settings=settings)
         _do_tag(db, settings=settings)

@@ -78,6 +78,15 @@ class LibrarySettings(_Strict):
         True,
         description=".wav has no tag container; transcode to FLAC on ingest so tags can be set.",
     )
+    inbox_path: Path | None = Field(
+        None,
+        description="Watched folder swept by 'run': drop audio files here to import them.",
+    )
+
+    @field_validator("inbox_path", mode="before")
+    @classmethod
+    def _strip_inbox_whitespace(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
 
 
 class SyncSettings(_Strict):
