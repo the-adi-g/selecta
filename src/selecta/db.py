@@ -211,14 +211,6 @@ def _m0003_queue_playlist(conn: sqlite3.Connection) -> None:
 
 
 @_migration
-def _m0005_membership_removed(conn: sqlite3.Connection) -> None:
-    # When a track disappears from its Spotify playlist we keep the local file
-    # but mark the membership, so 'status' can show "removed from playlist,
-    # still local" instead of silently drifting.
-    conn.execute("ALTER TABLE playlist_tracks ADD COLUMN removed_at TEXT")
-
-
-@_migration
 def _m0004_isrc(conn: sqlite3.Connection) -> None:
     # ISRC (from Spotify metadata) is the strongest identity for a recording;
     # dedup uses it first and falls back to normalized artist+title.
@@ -229,6 +221,14 @@ def _m0004_isrc(conn: sqlite3.Connection) -> None:
         CREATE INDEX idx_tracks_isrc ON tracks(isrc);
         """
     )
+
+
+@_migration
+def _m0005_membership_removed(conn: sqlite3.Connection) -> None:
+    # When a track disappears from its Spotify playlist we keep the local file
+    # but mark the membership, so 'status' can show "removed from playlist,
+    # still local" instead of silently drifting.
+    conn.execute("ALTER TABLE playlist_tracks ADD COLUMN removed_at TEXT")
 
 
 # --- Connection + migration ---------------------------------------------

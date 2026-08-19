@@ -132,3 +132,12 @@ def test_on_disk_db_creates_parent_dir(tmp_path: Path) -> None:
     with Database.open(db_path) as database:
         database.upsert_track(content_hash="a", filepath="/a")
     assert db_path.exists()
+
+
+def test_migrations_registered_in_numeric_order() -> None:
+    # The registry is definition-ordered and index == schema version, so a
+    # migration defined out of order re-runs an old step on existing DBs.
+    from selecta.db import _MIGRATIONS
+
+    names = [fn.__name__ for fn in _MIGRATIONS]
+    assert names == sorted(names), names
