@@ -142,3 +142,101 @@ def test_poll_mixed_watchlist_spotify_and_txt(tmp_path: Path) -> None:
     ]
     summary = poll_playlists(db, entries, Secrets(), reader=fake_reader)
     assert summary.playlists == 2 and summary.queued == 2
+
+
+# --------------------------------------------------------------------------- #
+# Spotify liked / top feeds
+# --------------------------------------------------------------------------- #
+
+
+def test_resolve_liked_and_top_case_insensitive() -> None:
+    liked = resolve_feed("spotify:liked")
+    top = resolve_feed("SPOTIFY:TOP")
+    assert liked is not None and liked.kind is FeedKind.SPOTIFY_LIKED
+    assert liked.default_name == "Liked Songs"
+    assert top is not None and top.kind is FeedKind.SPOTIFY_TOP
+    assert top.default_name == "Top Tracks"
+    assert not is_downloadable_source("spotify:liked")
+    assert not is_downloadable_source("spotify:top")
+
+
+def test_track_from_payload_shapes() -> None:
+    from selecta.spotify import _track_from_payload
+
+    full = {
+        "name": "Glue",
+        "artists": [{"name": "Bicep"}],
+        "uri": "spotify:track:1",
+        "external_ids": {"isrc": "GBX1"},
+    }
+    parsed = _track_from_payload(full)
+    assert parsed == SpotifyTrack(artist="Bicep", title="Glue", uri="spotify:track:1",
+                                  isrc="GBX1")
+    assert _track_from_payload({"name": "No Artists", "artists": []}) is None
+    assert _track_from_payload(None) is None
+
+
+def test_raise_for_scope_maps_403() -> None:
+    from selecta.spotify import SpotifyError, _raise_for_scope
+
+    class Fake403(Exception):
+        http_status = 403
+
+    with pytest.raises(SpotifyError, match="user-library-read.*spotify-auth"):
+        _raise_for_scope(Fake403("forbidden"), "spotify:liked", "user-library-read")
+
+    with pytest.raises(SpotifyError, match="API error"):
+        _raise_for_scope(RuntimeError("boom"), "spotify:liked", "user-library-read")
+
+
+def test_liked_requires_refresh_token() -> None:
+    from selecta.spotify import SpotifyError, read_liked_tracks
+
+    with pytest.raises(SpotifyError, match="spotify-auth"):
+        read_liked_tracks("spotify:liked", Secrets())
+
+
+def test_poll_liked_feed_with_injected_reader(tmp_path: Path) -> None:
+
+    from selecta.feeds import Feed
+
+    db = Database.open(":memory:")
+
+    def fake_liked(_secrets: Secrets) -> list[SpotifyTrack]:
+        return [SpotifyTrack(artist="Bicep", title="Glue", uri="spotify:track:1")]
+
+    def resolver(source: str) -> Feed | None:
+        if source == "spotify:liked":
+            return Feed(source=source, kind=FeedKind.SPOTIFY_LIKED,
+                        default_name="Liked Songs",
+                        channel=SourceChannel.SPOTIFY_POLL, read=fake_liked)
+        return None
+
+    entries = [WatchlistEntry(source="spotify:liked", name=None)]
+    summary = poll_playlists(db, entries, Secrets(), resolver=resolver)
+    assert summary.playlists == 1 and summary.queued == 1
+    row = db.conn.execute("SELECT source, name FROM playlists").fetchone()
+    assert row["source"] == "spotify:liked" and row["name"] == "Liked Songs"
+
+
+def test_run_sync_skips_liked_and_top(tmp_path: Path) -> None:
+    from selecta.config import Settings
+    from selecta.sync import run_sync
+
+    db = Database.open(":memory:")
+    calls: list[list[str]] = []
+
+    def runner(argv: list[str], *, cwd=None) -> int:
+        calls.append(argv)
+        return 0
+
+    run_sync(
+        db,
+        settings=Settings.model_validate({"library": {"path": str(tmp_path / "lib")}}),
+        entries=[WatchlistEntry(source="spotify:liked"), WatchlistEntry(source="spotify:top")],
+        secrets=Secrets(),
+        binary=tmp_path / "sldl",
+        output_dir=tmp_path / "out",
+        runner=runner,
+    )
+    assert calls == []

@@ -13,10 +13,14 @@ from selecta.config import Secrets
 from selecta.db import SourceChannel
 from selecta.queue import parse_artist_title
 from selecta.spotify import (
+    LIKED_SOURCE,
+    TOP_SOURCE,
     PlaylistReader,
     SpotifyTrack,
     is_spotify_url,
+    read_liked_tracks,
     read_playlist_tracks,
+    read_top_tracks,
 )
 
 __all__ = [
@@ -37,6 +41,8 @@ class FeedError(RuntimeError):
 
 class FeedKind(StrEnum):
     SPOTIFY_PLAYLIST = "spotify_playlist"
+    SPOTIFY_LIKED = "spotify_liked"
+    SPOTIFY_TOP = "spotify_top"
     LOCAL_TXT = "local_txt"
 
 
@@ -110,6 +116,23 @@ def resolve_feed(
     ``None`` means "not pollable" — a loose query that only ``sync``/sockseek
     can handle.
     """
+    normalized = source.strip().lower()
+    if normalized == LIKED_SOURCE:
+        return Feed(
+            source=LIKED_SOURCE,
+            kind=FeedKind.SPOTIFY_LIKED,
+            default_name="Liked Songs",
+            channel=SourceChannel.SPOTIFY_POLL,
+            read=partial(read_liked_tracks, LIKED_SOURCE),
+        )
+    if normalized == TOP_SOURCE:
+        return Feed(
+            source=TOP_SOURCE,
+            kind=FeedKind.SPOTIFY_TOP,
+            default_name="Top Tracks",
+            channel=SourceChannel.SPOTIFY_POLL,
+            read=partial(read_top_tracks, TOP_SOURCE),
+        )
     if is_spotify_url(source):
         return Feed(
             source=source,

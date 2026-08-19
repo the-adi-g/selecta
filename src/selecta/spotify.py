@@ -5,17 +5,26 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from selecta.config import Secrets
 
 __all__ = [
+    "LIKED_SOURCE",
     "PlaylistReader",
     "SpotifyError",
     "SpotifyTrack",
+    "TOP_SOURCE",
     "is_spotify_ref",
     "is_spotify_url",
+    "read_liked_tracks",
     "read_playlist_tracks",
+    "read_top_tracks",
 ]
+
+# Pseudo-sources accepted by `selecta add` for the user's own listening data.
+LIKED_SOURCE = "spotify:liked"
+TOP_SOURCE = "spotify:top"
 
 
 class SpotifyError(RuntimeError):
@@ -32,6 +41,22 @@ class SpotifyTrack:
 
 # A reader turns a playlist URL + credentials into its current tracks.
 PlaylistReader = Callable[[str, Secrets], list[SpotifyTrack]]
+
+
+def _track_from_payload(track: Any) -> SpotifyTrack | None:
+    """Map one API track object to a SpotifyTrack; None if it isn't usable."""
+    track = track or {}
+    artists = track.get("artists") or []
+    name = track.get("name")
+    if not name or not artists:
+        return None
+    external_ids = track.get("external_ids") or {}
+    return SpotifyTrack(
+        artist=artists[0].get("name", ""),
+        title=name,
+        uri=track.get("uri"),
+        isrc=external_ids.get("isrc"),
+    )
 
 
 def is_spotify_url(source: str) -> bool:
@@ -122,24 +147,79 @@ def read_playlist_tracks(url: str, secrets: Secrets) -> list[SpotifyTrack]:  # p
             for item in results.get("items", []):
                 # The 2026 API nests the track under "item"; older responses
                 # (and cached fixtures) use "track". Accept both.
-                track = item.get("track") or item.get("item") or {}
-                artists = track.get("artists") or []
-                name = track.get("name")
-                if not name or not artists:
-                    continue
-                external_ids = track.get("external_ids") or {}
-                tracks.append(
-                    SpotifyTrack(
-                        artist=artists[0].get("name", ""),
-                        title=name,
-                        uri=track.get("uri"),
-                        isrc=external_ids.get("isrc"),
-                    )
-                )
+                parsed = _track_from_payload(item.get("track") or item.get("item"))
+                if parsed is not None:
+                    tracks.append(parsed)
             results = client.next(results) if results.get("next") else None
     except Exception as exc:
         # Spotify now requires user auth for playlist reads on newer dev-mode
         # apps; polling is best-effort (sockseek expands playlists itself), so
         # any API failure must degrade to a skip, never a crash.
         raise SpotifyError(f"Spotify API error for {url}: {exc}") from exc
+    return tracks
+
+
+def _require_user_client(secrets: Secrets, source: str) -> object:  # pragma: no cover
+    """A spotipy client with *user* auth — liked/top data has no app-only path."""
+    try:
+        import spotipy
+    except ImportError as exc:
+        raise SpotifyError("spotipy not installed. Install the extra: selecta[spotify]") from exc
+    token = _user_access_token(secrets)
+    if token is None:
+        raise SpotifyError(
+            f"{source} needs a Spotify user login. Run 'selecta spotify-auth' to authorize."
+        )
+    return spotipy.Spotify(auth=token, retries=5, backoff_factor=0.8)
+
+
+def _raise_for_scope(exc: Exception, source: str, scope: str) -> None:
+    """Map a 403 onto an actionable message; re-raise anything else wrapped."""
+    if getattr(exc, "http_status", None) == 403:
+        raise SpotifyError(
+            f"The Spotify token lacks the '{scope}' scope needed for {source} "
+            "(tokens minted by sockseek don't have it). Run 'selecta spotify-auth' "
+            "to re-authorize with all needed scopes."
+        ) from exc
+    raise SpotifyError(f"Spotify API error for {source}: {exc}") from exc
+
+
+def read_liked_tracks(source: str, secrets: Secrets) -> list[SpotifyTrack]:  # pragma: no cover
+    """The user's Liked Songs (scope: user-library-read), fully paginated."""
+    client = _require_user_client(secrets, source)
+    tracks: list[SpotifyTrack] = []
+    try:
+        results = client.current_user_saved_tracks(limit=50)  # type: ignore[attr-defined]
+        while results is not None:
+            for item in results.get("items", []):
+                parsed = _track_from_payload(item.get("track") or item.get("item"))
+                if parsed is not None:
+                    tracks.append(parsed)
+            results = (
+                client.next(results) if results.get("next") else None  # type: ignore[attr-defined]
+            )
+    except SpotifyError:
+        raise
+    except Exception as exc:
+        _raise_for_scope(exc, source, "user-library-read")
+    return tracks
+
+
+def read_top_tracks(source: str, secrets: Secrets) -> list[SpotifyTrack]:  # pragma: no cover
+    """The user's top ~50 tracks, medium term (scope: user-top-read)."""
+    client = _require_user_client(secrets, source)
+    tracks: list[SpotifyTrack] = []
+    try:
+        results = client.current_user_top_tracks(  # type: ignore[attr-defined]
+            limit=50, time_range="medium_term"
+        )
+        for item in (results or {}).get("items", []):
+            # Top-tracks items are bare track objects (not nested).
+            parsed = _track_from_payload(item)
+            if parsed is not None:
+                tracks.append(parsed)
+    except SpotifyError:
+        raise
+    except Exception as exc:
+        _raise_for_scope(exc, source, "user-top-read")
     return tracks
