@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 
+from selecta import install_hint
 from selecta.analyze import HighLevel, KeyResult, camelot_for_key
 
 __all__ = ["EssentiaError", "EssentiaKey", "EssentiaModels", "EssentiaTempo"]
@@ -37,7 +38,7 @@ def _import_essentia_standard() -> Any:
     except ImportError as exc:  # pragma: no cover - exercised only without the extra
         raise EssentiaError(
             "essentia-tensorflow is not installed. Install the analysis extra: "
-            "pip install 'selecta[analysis]'"
+            f"{install_hint('analysis')}"
         ) from exc
     return es
 
@@ -128,8 +129,8 @@ class EssentiaModels:
     """:class:`~selecta.analyze.HighLevelProvider`: genre/mood/danceability/energy.
 
     Requires the cached MTG models (see :mod:`selecta.models_cache`). Mapping of
-    raw model labels to the DJ-friendly controlled vocabulary happens at tag time
-   ; this provider returns the model's own labels plus a derived energy.
+    raw model labels to the DJ-friendly controlled vocabulary happens at tag
+    time; this provider returns the model's own labels plus a derived energy.
     """
 
     def __init__(self, models_dir: Path) -> None:

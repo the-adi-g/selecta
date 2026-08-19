@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from selecta import APP_NAME, install_hint
 from selecta.config import Secrets
 
 _log = logging.getLogger(__name__)
@@ -25,9 +26,15 @@ __all__ = [
     "read_top_tracks",
 ]
 
-# Pseudo-sources accepted by `selecta add` for the user's own listening data.
+# Pseudo-sources accepted by the `add` command for the user's own listening data.
 LIKED_SOURCE = "spotify:liked"
 TOP_SOURCE = "spotify:top"
+
+# Raised from two import sites; the extra's name tracks the distribution name.
+_SPOTIPY_MISSING = f"spotipy not installed. Install the extra: {install_hint('spotify')}"
+
+# The one-time browser authorization that mints SPOTIFY_REFRESH_TOKEN.
+_AUTH_COMMAND = f"{APP_NAME} spotify-auth"
 
 
 class SpotifyError(RuntimeError):
@@ -129,7 +136,7 @@ def read_playlist_tracks(url: str, secrets: Secrets) -> list[SpotifyTrack]:  # p
         import spotipy
         from spotipy.oauth2 import SpotifyClientCredentials
     except ImportError as exc:
-        raise SpotifyError("spotipy not installed. Install the extra: selecta[spotify]") from exc
+        raise SpotifyError(_SPOTIPY_MISSING) from exc
 
     token = _user_access_token(secrets)
     if token is not None:
@@ -169,11 +176,11 @@ def _require_user_client(secrets: Secrets, source: str) -> object:  # pragma: no
     try:
         import spotipy
     except ImportError as exc:
-        raise SpotifyError("spotipy not installed. Install the extra: selecta[spotify]") from exc
+        raise SpotifyError(_SPOTIPY_MISSING) from exc
     token = _user_access_token(secrets)
     if token is None:
         raise SpotifyError(
-            f"{source} needs a Spotify user login. Run 'selecta spotify-auth' to authorize."
+            f"{source} needs a Spotify user login. Run '{_AUTH_COMMAND}' to authorize."
         )
     return spotipy.Spotify(auth=token, retries=5, backoff_factor=0.8)
 
@@ -183,7 +190,7 @@ def _raise_for_scope(exc: Exception, source: str, scope: str) -> None:
     if getattr(exc, "http_status", None) == 403:
         raise SpotifyError(
             f"The Spotify token lacks the '{scope}' scope needed for {source} "
-            "(tokens minted by sockseek don't have it). Run 'selecta spotify-auth' "
+            f"(tokens minted by sockseek don't have it). Run '{_AUTH_COMMAND}' "
             "to re-authorize with all needed scopes."
         ) from exc
     raise SpotifyError(f"Spotify API error for {source}: {exc}") from exc

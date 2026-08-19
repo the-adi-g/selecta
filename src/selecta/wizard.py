@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Interactive first-run setup for ``selecta init``."""
+"""Interactive first-run setup for the ``init`` command."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
+from selecta import APP_NAME
 from selecta.config import AppPaths, Settings
 
 __all__ = ["WizardIO", "run_wizard"]
@@ -47,7 +48,7 @@ def run_wizard(
     paths.config_dir.mkdir(parents=True, exist_ok=True)
 
     io.say(
-        "Welcome to selecta — it turns Spotify playlists (or loose track names) into\n"
+        f"Welcome to {APP_NAME} — it turns Spotify playlists (or loose track names) into\n"
         "downloaded, analyzed, and tagged files ready for rekordbox.\n"
         "This wizard sets up three files; you can edit them any time.\n"
     )
@@ -126,9 +127,10 @@ def _run_install_script() -> bool:
 
 def _write_settings(path: Path, s: Settings) -> None:
     """Write a self-documenting settings.yaml with the user's chosen values."""
+    env_prefix = APP_NAME.upper()
     text = f"""\
-# selecta settings — edit any time. Precedence:
-#   overrides > SELECTA_* env vars > this file > built-in defaults.
+# {APP_NAME} settings — edit any time. Precedence:
+#   overrides > {env_prefix}_* env vars > this file > built-in defaults.
 # Secrets live in .env, never here.
 
 library:
@@ -142,7 +144,7 @@ sync:
   min_bitrate_kbps: {s.sync.min_bitrate_kbps}
   sldl_release: null            # null = use the pinned default
   # >>> Extra sldl configuration goes here <<<
-  # Any flag selecta doesn't surface can be passed straight through to sldl,
+  # Any flag {APP_NAME} doesn't surface can be passed straight through to sldl,
   # e.g.  extra_args: ["--desperate", "--fast-search"]
   extra_args: []
 
@@ -170,7 +172,8 @@ tagging:
 def _write_empty_watchlist(path: Path) -> None:
     if not path.exists():
         path.write_text(
-            "# Sources selecta polls every run. Manage with `selecta add <url|query>`.\n"
+            f"# Sources {APP_NAME} polls every run. "
+            f"Manage with `{APP_NAME} add <url|query>`.\n"
             "entries: []\n",
             encoding="utf-8",
         )
@@ -189,7 +192,7 @@ def _write_env(path: Path, values: dict[str, str]) -> None:
     for key, value in values.items():
         if value or key not in existing:
             existing[key] = value
-    header = "# selecta secrets — never commit. Never pass these as CLI flags.\n"
+    header = f"# {APP_NAME} secrets — never commit. Never pass these as CLI flags.\n"
     body = "\n".join(f"{key}={value}" for key, value in existing.items())
     path.write_text(header + body + "\n", encoding="utf-8")
     os.chmod(path, 0o600)  # secrets must not be world-readable

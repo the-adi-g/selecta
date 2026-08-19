@@ -12,7 +12,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from selecta import APP_NAME, __version__
+from selecta import APP_NAME, __version__, install_hint
 from selecta.config import (
     AppPaths,
     ConfigError,
@@ -251,7 +251,7 @@ def doctor(ctx: typer.Context) -> None:
     for r in results:
         mark = "[green]ok[/green]" if r.ok else "[red]MISSING[/red]"
         req = "" if r.required else " (optional)"
-        # Fix strings can contain brackets (e.g. selecta[analysis]); escape them
+        # Fix strings can contain brackets (e.g. a pip extra); escape them
         # so Rich doesn't treat them as markup tags.
         table.add_row(f"{escape(r.name)}{req}", mark, "" if r.ok else escape(r.fix))
     console.print(table)
@@ -494,7 +494,7 @@ def _do_analyze(db: Database, app_ctx: AppContext, *, settings: Settings) -> Non
     if importlib.util.find_spec("essentia") is None:
         console.print(
             f"[red]Essentia isn't installed[/red] — {len(pending)} track(s) are waiting.\n"
-            "Install it with: pip install 'selecta[analysis]'  (they'll be analyzed next run)."
+            f"Install it with: {install_hint('analysis')}  (they'll be analyzed next run)."
         )
         return
     analyzer = build_analyzer(settings, models_dir=app_ctx.paths.models_dir)
@@ -599,7 +599,7 @@ def status(ctx: typer.Context) -> None:
     if stale:
         console.print(
             f"\n[yellow]Removed from playlist, still in your library[/yellow] ({len(stale)} — "
-            "delete the file if you want it gone; selecta never deletes for you):"
+            f"delete the file if you want it gone; {APP_NAME} never deletes for you):"
         )
         for playlist_name, track in stale:
             who = f"{track.artist} - {track.title}" if track.artist else (track.title or "?")
@@ -613,9 +613,13 @@ def status(ctx: typer.Context) -> None:
         console.print("No sync runs yet.")
 
 
-@app.command(name="spotify-auth")
+@app.command(
+    name="spotify-auth",
+    # Interpolated, so it lives here rather than in the docstring Typer would read.
+    help=f"Authorize {APP_NAME} with Spotify (playlists, Liked Songs, Top Tracks).",
+)
 def spotify_auth(ctx: typer.Context) -> None:
-    """Authorize selecta with Spotify (playlists, Liked Songs, Top Tracks)."""
+    """Authorize with Spotify and store the refresh token in .env."""
     from selecta.spotify_auth import SCOPES, AuthError, run_auth_flow
     from selecta.wizard import _write_env
 

@@ -7,6 +7,7 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from selecta import APP_NAME
 from selecta.config import Settings
 from selecta.db import Analysis, Database, Track, TrackStatus
 
@@ -134,6 +135,10 @@ def write_tags(path: Path, values: TagValues) -> None:
 # reader) understand.
 _POPM_BY_STARS = {1: 51, 2: 102, 3: 153, 4: 204, 5: 255}
 
+# POPM frames are keyed by an "email" naming who set the rating. Ours is the app
+# name, so a rename carries the ratings with it instead of orphaning them.
+_POPM_OWNER = APP_NAME
+
 
 def _write_mp3(path: Path, values: TagValues) -> None:
     from mutagen.id3 import COMM, GRP1, ID3, POPM, TBPM, TCON, TKEY, ID3NoHeaderError
@@ -154,7 +159,9 @@ def _write_mp3(path: Path, values: TagValues) -> None:
     if values.grouping:
         tags.setall("GRP1", [GRP1(encoding=3, text=values.grouping)])
     if values.rating_stars is not None:
-        tags.setall("POPM", [POPM(email="selecta", rating=_POPM_BY_STARS[values.rating_stars])])
+        tags.setall(
+            "POPM", [POPM(email=_POPM_OWNER, rating=_POPM_BY_STARS[values.rating_stars])]
+        )
     tags.save(path)
 
 
