@@ -69,7 +69,7 @@ def test_add_is_idempotent(env: tuple[Path, Path, list[str]]) -> None:
     _config, _data, flags = env
     runner.invoke(app, [*flags, "add", "https://open.spotify.com/playlist/p1"])
     result = runner.invoke(app, [*flags, "add", "https://open.spotify.com/playlist/p1"])
-    assert "1 playlist(s)" in result.output  # not duplicated
+    assert "1 source(s)" in result.output  # not duplicated
 
 
 def test_add_rejects_non_playlist(env: tuple[Path, Path, list[str]]) -> None:

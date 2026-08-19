@@ -504,6 +504,12 @@ def run_sync(
     summary = SyncSummary(run_id=run_id, added=0, failed=0)
 
     for i, entry in enumerate(entries):
+        # Poll-only feeds (local .txt lists, spotify:liked/top) never reach
+        # sockseek — their tracks are enqueued line-by-line by the poll.
+        from selecta.feeds import is_downloadable_source
+
+        if not is_downloadable_source(entry.source):
+            continue
         result = _sync_one(
             db,
             entry=entry,

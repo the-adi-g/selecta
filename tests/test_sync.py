@@ -461,6 +461,30 @@ def test_run_sync_ingests_downloads(tmp_path: Path) -> None:
     assert last is not None and last.added == 1
 
 
+def test_run_sync_skips_poll_only_feeds(tmp_path: Path) -> None:
+    # A local .txt list must never be handed to sockseek as a search string.
+    db = Database.open(":memory:")
+    lst = tmp_path / "set.txt"
+    lst.write_text("Bicep - Glue\n", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def runner(argv: list[str], *, cwd=None) -> int:
+        calls.append(argv)
+        return 0
+
+    summary = run_sync(
+        db,
+        settings=_settings(tmp_path),
+        entries=[WatchlistEntry(source=str(lst), name=None)],
+        secrets=Secrets(),
+        binary=tmp_path / "sldl",
+        output_dir=tmp_path / "out",
+        runner=runner,
+    )
+    assert calls == []
+    assert summary.added == 0 and summary.failed == 0
+
+
 def test_run_sync_is_idempotent_on_rerun(tmp_path: Path) -> None:
     db = Database.open(":memory:")
     settings = _settings(tmp_path)

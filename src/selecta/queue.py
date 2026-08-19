@@ -3,21 +3,29 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from selecta.config import Secrets, Settings, WatchlistEntry
 from selecta.db import Database, QueueStatus, SourceChannel
 from selecta.library import normalize_track_key
 from selecta.spotify import (
     PlaylistReader,
+    SpotifyError,
     SpotifyTrack,
     is_spotify_ref,
-    is_spotify_url,
     read_playlist_tracks,
 )
 from selecta.sync import default_runner, download_source
+
+if TYPE_CHECKING:
+    from selecta.feeds import Feed
+
+_log = logging.getLogger(__name__)
 
 __all__ = [
     "DrainSummary",
@@ -111,6 +119,7 @@ class PollSummary:
     playlists: int = 0
     queued: int = 0
     duplicates: int = 0
+    skipped: int = 0
 
 
 def poll_playlists(
@@ -119,28 +128,41 @@ def poll_playlists(
     secrets: Secrets,
     *,
     reader: PlaylistReader = read_playlist_tracks,
+    resolver: Callable[[str], Feed | None] | None = None,
 ) -> PollSummary:
-    """Poll every watched Spotify playlist and enqueue the diff.
+    """Poll every watched feed (Spotify playlist, local list) and enqueue the diff.
 
-    Non-Spotify watchlist entries are left for ``sync``; each Spotify track that
+    Loose-query entries are left for ``sync``. A feed that fails to read is
+    skipped for this run — its memberships are left untouched, so a missing
+    file or expired token can never sweep a playlist clean. Each track that
     isn't already present is enqueued, with playlist membership recorded for
-    duplicates so playlist membership stays reconstructable.
+    duplicates so membership stays reconstructable.
     """
+    from selecta.feeds import FeedError, resolve_feed
+
+    if resolver is None:
+        resolver = partial(resolve_feed, playlist_reader=reader)
     summary = PollSummary()
     for entry in entries:
-        if not is_spotify_url(entry.source):
+        feed = resolver(entry.source)
+        if feed is None:
+            continue
+        try:
+            tracks: list[SpotifyTrack] = feed.read(secrets)
+        except (FeedError, SpotifyError) as exc:
+            _log.warning("skipping feed %s: %s", entry.source, exc)
+            summary.skipped += 1
             continue
         summary.playlists += 1
-        playlist_id = db.upsert_playlist(entry.source, entry.name)
-        tracks: list[SpotifyTrack] = reader(entry.source, secrets)
+        playlist_id = db.upsert_playlist(feed.source, entry.name or feed.default_name)
         matched_ids: set[int] = set()
         for st in tracks:
             result = enqueue(
                 db,
-                raw_input=f"{st.artist} - {st.title}",
-                channel=SourceChannel.SPOTIFY_POLL,
+                raw_input=f"{st.artist} - {st.title}" if st.artist else st.title,
+                channel=feed.channel,
                 playlist_id=playlist_id,
-                resolved_artist=st.artist,
+                resolved_artist=st.artist or None,
                 resolved_title=st.title,
                 spotify_uri=st.uri,
                 isrc=st.isrc,

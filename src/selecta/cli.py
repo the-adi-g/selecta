@@ -311,30 +311,37 @@ def _secrets_env(app_ctx: AppContext) -> dict[str, str]:
 @app.command()
 def add(
     ctx: typer.Context,
-    source: Annotated[str, typer.Argument(help="Spotify playlist URL to watch.")],
+    source: Annotated[
+        str, typer.Argument(help="Spotify playlist URL or a local .txt list to watch.")
+    ],
     name: Annotated[
-        str | None, typer.Option(help="Friendly name (shows up in Grouping tags).")
+        str | None, typer.Option(help="Friendly name (shows up in Comment tags).")
     ] = None,
 ) -> None:
-    """Watch a Spotify playlist: it is re-polled and downloaded on every run."""
+    """Watch a source: it is re-polled and downloaded on every run."""
     from rich.panel import Panel
 
-    from selecta.spotify import is_spotify_url
+    from selecta.feeds import canonical_source, is_feed_source
 
     app_ctx = _ctx(ctx)
-    if not is_spotify_url(source):
+    if not is_feed_source(source):
         console.print(
-            f"[red]Not a Spotify playlist URL.[/red] The watchlist holds playlists that are\n"
-            f"re-polled every run. For a single track or an 'artist - title' search, use:\n"
+            f"[red]Not a watchable source.[/red] The watchlist holds Spotify playlist URLs\n"
+            f"and local .txt lists (one 'Artist - Title' per line) that are re-polled every\n"
+            f"run. For a single track or an 'artist - title' search, use:\n"
             f"  [bold]{APP_NAME} enqueue \"{source}\"[/bold]"
         )
         raise typer.Exit(code=2)
-    entry = WatchlistEntry(source=source, name=name)
+    resolved = canonical_source(source)
+    if resolved.endswith(".txt") and not Path(resolved).is_file():
+        console.print(f"[red]Local list not found:[/red] {resolved}")
+        raise typer.Exit(code=2)
+    entry = WatchlistEntry(source=resolved, name=name)
     watchlist = add_watchlist_entry(app_ctx.paths.config_dir, entry)
     console.print(
         Panel.fit(
-            f"[green]Added[/green] {source}\n"
-            f"Watching {len(watchlist.entries)} playlist(s).\n\n"
+            f"[green]Added[/green] {resolved}\n"
+            f"Watching {len(watchlist.entries)} source(s).\n\n"
             f"Next: [bold]{APP_NAME} run[/bold] to download, analyze, and tag.",
             title=f"{APP_NAME} add",
         )
@@ -421,18 +428,17 @@ def _do_poll_and_drain(
     watchlist: Watchlist,
 ) -> None:
     """Poll watched playlists into the queue, then drain pending requests."""
+    from selecta.feeds import resolve_feed
     from selecta.library import ingest_tracks
     from selecta.queue import drain_queue, poll_playlists
-    from selecta.spotify import SpotifyError, is_spotify_url
 
-    if any(is_spotify_url(e.source) for e in watchlist.entries):
-        try:
-            poll = poll_playlists(db, watchlist.entries, secrets)
-            console.print(
-                f"[green]Polled:[/green] {poll.queued} queued, {poll.duplicates} already had."
-            )
-        except SpotifyError as exc:
-            console.print(f"[yellow]Spotify polling skipped:[/yellow] {exc}")
+    if any(resolve_feed(e.source) is not None for e in watchlist.entries):
+        poll = poll_playlists(db, watchlist.entries, secrets)
+        skipped = f", {poll.skipped} feed(s) skipped" if poll.skipped else ""
+        console.print(
+            f"[green]Polled:[/green] {poll.queued} queued, "
+            f"{poll.duplicates} already had{skipped}."
+        )
 
     if db.queue_by_status("pending"):
         binary = _ensure_downloader(app_ctx, settings)
