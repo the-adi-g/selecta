@@ -601,6 +601,36 @@ def status(ctx: typer.Context) -> None:
         console.print("No sync runs yet.")
 
 
+@app.command(name="spotify-auth")
+def spotify_auth(ctx: typer.Context) -> None:
+    """Authorize selecta with Spotify (playlists, Liked Songs, Top Tracks)."""
+    from selecta.spotify_auth import SCOPES, AuthError, run_auth_flow
+    from selecta.wizard import _write_env
+
+    app_ctx = _ctx(ctx)
+    secrets = load_secrets(app_ctx.paths.env_file)
+    console.print(
+        "Opening your browser to authorize with Spotify…\n"
+        "  (redirect: http://127.0.0.1:48721/callback — waiting up to 5 minutes)"
+    )
+    try:
+        refresh_token, granted = run_auth_flow(secrets)
+    except AuthError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=2) from None
+    _write_env(app_ctx.paths.env_file, {"SPOTIFY_REFRESH_TOKEN": refresh_token})
+    console.print(f"[green]Authorized.[/green] Refresh token saved to "
+                  f"{app_ctx.paths.env_file}.")
+    missing = [s for s in SCOPES if s not in granted.split()]
+    if missing:
+        console.print(f"[yellow]Warning:[/yellow] granted scopes are missing: "
+                      f"{', '.join(missing)} — some feeds may 403.")
+    else:
+        console.print(
+            f"Liked Songs and Top Tracks are ready: [bold]{APP_NAME} add spotify:liked[/bold]"
+        )
+
+
 @app.command(name="import")
 def import_cmd(
     ctx: typer.Context,

@@ -43,7 +43,7 @@ def test_help_lists_commands() -> None:
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
     for cmd in ("sync", "analyze", "tag", "dedup", "status", "run", "add", "guide", "history",
-                "import"):
+                "import", "spotify-auth"):
         assert cmd in result.output
 
 
