@@ -7,7 +7,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol
 
 from selecta.db import Database, TrackStatus
 
@@ -19,6 +19,7 @@ _log = logging.getLogger(__name__)
 __all__ = [
     "AnalysisResult",
     "Analyzer",
+    "AudioSource",
     "AnalyzeSummary",
     "FallbackKeyProvider",
     "HighLevel",
@@ -66,22 +67,60 @@ class AnalysisResult:
     danceability: float | None = None
 
 
+# --- The unit of work handed to every backend ---------------------------
+
+# (path, sample_rate or None for the decoder's default) -> mono samples.
+Loader = Callable[[Path, "int | None"], Any]
+
+
+def _essentia_loader(path: Path, rate: int | None) -> Any:  # pragma: no cover - needs essentia
+    from selecta.analyze.essentia_backend import load_audio
+
+    return load_audio(path, rate)
+
+
+class AudioSource:
+    """One track, decoded at most once per sample rate.
+
+    Backends that need samples call :meth:`samples`; backends that shell out to
+    another tool (keyfinder-cli) use :attr:`path` instead. Two backends asking
+    for the same rate share a single decode — tempo and Essentia key detection
+    both want the decoder's native rate, so they cost one load between them.
+
+    The cache is deliberately scoped to a single track and dropped by
+    :meth:`release`: decoded audio is tens of megabytes, so holding more than
+    one track's worth at a time is what turns a long library into a swap storm.
+    """
+
+    def __init__(self, path: Path, *, loader: Loader = _essentia_loader) -> None:
+        self.path = path
+        self._loader = loader
+        self._samples: dict[int | None, Any] = {}
+
+    def samples(self, rate: int | None = None) -> Any:
+        """Mono samples at ``rate`` (``None`` = the decoder's native rate)."""
+        if rate not in self._samples:
+            self._samples[rate] = self._loader(self.path, rate)
+        return self._samples[rate]
+
+    def release(self) -> None:
+        """Drop every decoded copy. Called once the track has been analyzed."""
+        self._samples.clear()
+
+
 # --- Backend protocols --------------------------------------------------
 
 
-@runtime_checkable
 class TempoProvider(Protocol):
-    def tempo(self, path: Path) -> float: ...
+    def tempo(self, audio: AudioSource) -> float: ...
 
 
-@runtime_checkable
 class KeyProvider(Protocol):
-    def key(self, path: Path) -> KeyResult: ...
+    def key(self, audio: AudioSource) -> KeyResult: ...
 
 
-@runtime_checkable
 class HighLevelProvider(Protocol):
-    def high_level(self, path: Path) -> HighLevel: ...
+    def high_level(self, audio: AudioSource) -> HighLevel: ...
 
 
 # --- Camelot conversion -------------------------------------------------
@@ -225,9 +264,17 @@ class Analyzer:
     high_level: HighLevelProvider | None = None
 
     def analyze(self, path: Path) -> AnalysisResult:
-        bpm = self.tempo.tempo(path) if self.tempo is not None else None
-        key_result = self.key.key(path) if self.key is not None else None
-        high = self.high_level.high_level(path) if self.high_level is not None else None
+        audio = AudioSource(path)
+        try:
+            return self._analyze(audio)
+        finally:
+            # Never carry one track's decoded audio into the next.
+            audio.release()
+
+    def _analyze(self, audio: AudioSource) -> AnalysisResult:
+        bpm = self.tempo.tempo(audio) if self.tempo is not None else None
+        key_result = self.key.key(audio) if self.key is not None else None
+        high = self.high_level.high_level(audio) if self.high_level is not None else None
         # Energy is composed here: a backend-supplied value wins, then the
         # arousal model, then the ingredient composite (needs BPM from the
         # tempo provider, so it cannot live inside the high-level backend).
@@ -272,11 +319,11 @@ class FallbackKeyProvider:
         self._fallback: KeyProvider | None = None
         self._warned = False
 
-    def key(self, path: Path) -> KeyResult:
+    def key(self, audio: AudioSource) -> KeyResult:
         from selecta.analyze.keyfinder_backend import KeyfinderError
 
         try:
-            return self._primary.key(path)
+            return self._primary.key(audio)
         except KeyfinderError as exc:
             if not self._warned:
                 _log.warning(
@@ -285,7 +332,7 @@ class FallbackKeyProvider:
                 self._warned = True
             if self._fallback is None:
                 self._fallback = self._fallback_factory()
-            return self._fallback.key(path)
+            return self._fallback.key(audio)
 
 
 def _essentia_key_factory() -> KeyProvider:

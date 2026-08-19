@@ -6,9 +6,8 @@ from __future__ import annotations
 import shutil
 import subprocess
 from collections.abc import Callable
-from pathlib import Path
 
-from selecta.analyze import KeyResult, camelot_for_key
+from selecta.analyze import AudioSource, KeyResult, camelot_for_key
 
 __all__ = ["KeyfinderCliKey", "KeyfinderError"]
 
@@ -39,7 +38,10 @@ class KeyfinderCliKey:
     def available(self) -> bool:
         return shutil.which(self._binary) is not None
 
-    def key(self, path: Path) -> KeyResult:
+    def key(self, audio: AudioSource) -> KeyResult:
+        # A subprocess needs a filename, not samples — this backend is the reason
+        # AudioSource exposes .path alongside .samples().
+        path = audio.path
         try:
             raw = self._runner([self._binary, str(path)])
         except (subprocess.CalledProcessError, OSError) as exc:
