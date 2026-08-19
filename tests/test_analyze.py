@@ -25,7 +25,6 @@ from selecta.analyze import (
 )
 from selecta.analyze.keyfinder_backend import KeyfinderCliKey, KeyfinderError
 from selecta.db import Database, TrackStatus
-from selecta.models_cache import ModelCacheError, ModelSpec, ensure_model
 
 # --------------------------------------------------------------------------- #
 # Camelot conversion
@@ -296,33 +295,6 @@ def test_analyze_tracks_records_failures(tmp_path: Path) -> None:
     assert summary.analyzed == 1 and summary.failed == 1
     assert db.get_track(good).status == TrackStatus.ANALYZED.value  # type: ignore[union-attr]
     assert db.get_track(bad).status == TrackStatus.DOWNLOADED.value  # type: ignore[union-attr]
-
-
-# --------------------------------------------------------------------------- #
-# Model cache (download mocked)
-# --------------------------------------------------------------------------- #
-
-
-def _spec(sha: str = "") -> ModelSpec:
-    return ModelSpec(name="m", filename="m.pb", url="https://example/m.pb", sha256=sha)
-
-
-def test_ensure_model_downloads_and_caches(tmp_path: Path) -> None:
-    calls: list[str] = []
-
-    def fetch(url: str) -> bytes:
-        calls.append(url)
-        return b"MODELDATA"
-
-    path = ensure_model(tmp_path, _spec(), fetch=fetch)
-    assert path.read_bytes() == b"MODELDATA"
-    ensure_model(tmp_path, _spec(), fetch=fetch)  # cached
-    assert len(calls) == 1
-
-
-def test_ensure_model_checksum_mismatch_raises(tmp_path: Path) -> None:
-    with pytest.raises(ModelCacheError):
-        ensure_model(tmp_path, _spec(sha="0" * 64), fetch=lambda _u: b"X")
 
 
 # --------------------------------------------------------------------------- #

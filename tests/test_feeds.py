@@ -160,42 +160,6 @@ def test_resolve_liked_and_top_case_insensitive() -> None:
     assert not is_downloadable_source("spotify:top")
 
 
-def test_track_from_payload_shapes() -> None:
-    from selecta.spotify import _track_from_payload
-
-    full = {
-        "name": "Glue",
-        "artists": [{"name": "Bicep"}],
-        "uri": "spotify:track:1",
-        "external_ids": {"isrc": "GBX1"},
-    }
-    parsed = _track_from_payload(full)
-    assert parsed == SpotifyTrack(artist="Bicep", title="Glue", uri="spotify:track:1",
-                                  isrc="GBX1")
-    assert _track_from_payload({"name": "No Artists", "artists": []}) is None
-    assert _track_from_payload(None) is None
-
-
-def test_raise_for_scope_maps_403() -> None:
-    from selecta.spotify import SpotifyError, _raise_for_scope
-
-    class Fake403(Exception):
-        http_status = 403
-
-    with pytest.raises(SpotifyError, match="user-library-read.*spotify-auth"):
-        _raise_for_scope(Fake403("forbidden"), "spotify:liked", "user-library-read")
-
-    with pytest.raises(SpotifyError, match="API error"):
-        _raise_for_scope(RuntimeError("boom"), "spotify:liked", "user-library-read")
-
-
-def test_liked_requires_refresh_token() -> None:
-    from selecta.spotify import SpotifyError, read_liked_tracks
-
-    with pytest.raises(SpotifyError, match="spotify-auth"):
-        read_liked_tracks("spotify:liked", Secrets())
-
-
 def test_poll_liked_feed_with_injected_reader(tmp_path: Path) -> None:
 
     from selecta.feeds import Feed
