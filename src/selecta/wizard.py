@@ -8,11 +8,20 @@ import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import get_args
+
+import yaml
 
 from selecta import APP_NAME
-from selecta.config import AppPaths, Settings
+from selecta.config import AppPaths, AudioFormat, KeyBackend, ScheduleMode, Settings
 
 __all__ = ["WizardIO", "run_wizard", "write_env"]
+
+# The accepted answers, read straight off the config Literals so the wizard can
+# never drift from what Settings will validate.
+_AUDIO_FORMATS: tuple[str, ...] = get_args(AudioFormat)
+_KEY_BACKENDS: tuple[str, ...] = get_args(KeyBackend)
+_SCHEDULE_MODES: tuple[str, ...] = get_args(ScheduleMode)
 
 Ask = Callable[[str, str], str]  # (prompt, default) -> answer
 AskSecret = Callable[[str], str]  # (prompt) -> secret
@@ -30,6 +39,20 @@ class WizardIO:
         self.ask_secret = ask_secret
         self.confirm = confirm
         self.say = say or (lambda _message: None)
+
+
+def _ask_choice(io: WizardIO, prompt: str, choices: tuple[str, ...], default: str) -> str:
+    """Ask until the answer is one of ``choices``.
+
+    Without this a typo ("falc") sailed through to Settings.model_validate and
+    surfaced as a raw pydantic traceback at the end of setup, with every earlier
+    answer already lost.
+    """
+    while True:
+        answer = io.ask(prompt, default).strip().lower()
+        if answer in choices:
+            return answer
+        io.say(f"     '{answer}' isn't one of: {', '.join(choices)}. Try again.")
 
 
 def run_wizard(
@@ -59,8 +82,13 @@ def run_wizard(
     transcode = io.confirm("Transcode WAV → FLAC on import? (WAV can't hold tags)", True)
 
     io.say("\n2/3  Analysis — what to compute for each track.")
-    preferred_format = io.ask("Preferred format (flac/mp3)", "flac")
-    key_backend = io.ask("Key backend (keyfinder = best; essentia = no extra install)", "keyfinder")
+    preferred_format = _ask_choice(
+        io, "Preferred format", _AUDIO_FORMATS, "flac"
+    )
+    key_backend = _ask_choice(
+        io, "Key backend (keyfinder = best; essentia = no extra install)",
+        _KEY_BACKENDS, "keyfinder",
+    )
     if key_backend == "keyfinder" and which("keyfinder-cli") is None:
         installer = install_keyfinder or _run_install_script
         if io.confirm("keyfinder-cli isn't installed — install it now?", True):
@@ -71,7 +99,9 @@ def run_wizard(
                 )
         else:
             io.say("OK — key detection falls back to Essentia until keyfinder-cli is installed.")
-    schedule_mode = io.ask("Run mode (manual = you run it; timer = scheduled)", "manual")
+    schedule_mode = _ask_choice(
+        io, "Run mode (manual = you run it; timer = scheduled)", _SCHEDULE_MODES, "manual"
+    )
 
     settings = Settings.model_validate(
         {
@@ -125,6 +155,17 @@ def _run_install_script() -> bool:
     return False
 
 
+def _yaml_scalar(value: object) -> str:
+    """Render one value as a YAML scalar.
+
+    The template below is hand-written so it can carry explanatory comments,
+    which means user answers are interpolated into it — and a library path
+    containing a quote or a colon would otherwise produce a settings.yaml that
+    no longer parses. safe_dump does the quoting and escaping properly.
+    """
+    return yaml.safe_dump(value, default_flow_style=True).strip().removesuffix("...").strip()
+
+
 def _write_settings(path: Path, s: Settings) -> None:
     """Write a self-documenting settings.yaml with the user's chosen values."""
     env_prefix = APP_NAME.upper()
@@ -134,13 +175,13 @@ def _write_settings(path: Path, s: Settings) -> None:
 # Secrets live in .env, never here.
 
 library:
-  path: "{s.library.path}"          # root of your organized library
+  path: {_yaml_scalar(str(s.library.path))}          # root of your organized library
   # name_format tokens: {{artist}} {{title}} {{album}}; a "/" makes subdirs
-  name_format: "{s.library.name_format}"
+  name_format: {_yaml_scalar(s.library.name_format)}
   transcode_wav_to_flac: {str(s.library.transcode_wav_to_flac).lower()}   # WAV has no tag container
 
 sync:
-  preferred_format: {s.sync.preferred_format}
+  preferred_format: {_yaml_scalar(s.sync.preferred_format)}
   min_bitrate_kbps: {s.sync.min_bitrate_kbps}
   sldl_release: null            # null = use the pinned default
   # >>> Extra sldl configuration goes here <<<
@@ -154,11 +195,11 @@ analysis:
   energy: true
   genre: true
   mood: true
-  key_backend: {s.analysis.key_backend}     # keyfinder | essentia
-  analyzer_version: "{s.analysis.analyzer_version}"   # bump to force re-analysis
+  key_backend: {_yaml_scalar(s.analysis.key_backend)}     # keyfinder | essentia
+  analyzer_version: {_yaml_scalar(s.analysis.analyzer_version)}   # bump to force re-analysis
 
 schedule:
-  mode: {s.schedule.mode}              # manual | timer
+  mode: {_yaml_scalar(s.schedule.mode)}              # manual | timer
   interval_minutes: {s.schedule.interval_minutes}
 
 tagging:
@@ -179,20 +220,45 @@ def _write_empty_watchlist(path: Path) -> None:
         )
 
 
+def _read_env(path: Path) -> dict[str, str]:
+    """Parse an existing .env, unwrapping the quoting :func:`write_env` applies."""
+    existing: dict[str, str] = {}
+    if not path.exists():
+        return existing
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if "=" not in line or line.lstrip().startswith("#"):
+            continue
+        key, _, raw = line.partition("=")
+        value = raw.strip()
+        if len(value) >= 2 and value[0] == value[-1] == '"':
+            value = value[1:-1].replace("\\n", "\n").replace('\\"', '"').replace("\\\\", "\\")
+        existing[key.strip()] = value
+    return existing
+
+
+def _env_value(value: str) -> str:
+    """Quote a secret if it contains anything a dotenv reader would misread.
+
+    Passwords are arbitrary text: a '#' starts a comment, leading or trailing
+    spaces get eaten, and a newline would split the value across two entries.
+    """
+    if value and not any(ch in value for ch in ' \t"#\'\\\n\r') :
+        return value
+    escaped = (
+        value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "")
+    )
+    return f'"{escaped}"'
+
+
 def write_env(path: Path, values: dict[str, str]) -> None:
     """Merge secrets into .env: keep keys the wizard doesn't manage (e.g.
     SPOTIFY_REFRESH_TOKEN), and never clobber an existing value with a blank
     answer."""
-    existing: dict[str, str] = {}
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if "=" in line and not line.lstrip().startswith("#"):
-                key, _, value = line.partition("=")
-                existing[key.strip()] = value
+    existing = _read_env(path)
     for key, value in values.items():
         if value or key not in existing:
             existing[key] = value
     header = f"# {APP_NAME} secrets — never commit. Never pass these as CLI flags.\n"
-    body = "\n".join(f"{key}={value}" for key, value in existing.items())
+    body = "\n".join(f"{key}={_env_value(value)}" for key, value in existing.items())
     path.write_text(header + body + "\n", encoding="utf-8")
     os.chmod(path, 0o600)  # secrets must not be world-readable
