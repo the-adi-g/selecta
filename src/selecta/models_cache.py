@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.request import urlopen
 
 from selecta.hashing import hash_bytes
+
+_log = logging.getLogger(__name__)
 
 __all__ = [
     "AROUSAL_MODEL",
@@ -138,8 +141,10 @@ def ensure_model(models_dir: Path, spec: ModelSpec, *, fetch: Fetcher = _http_fe
     models_dir.mkdir(parents=True, exist_ok=True)
     target = models_dir / spec.filename
     if target.exists():
+        _log.debug("model %s already cached at %s", spec.name, target)
         return target
 
+    _log.info("downloading model %s (%s)", spec.name, spec.url)
     data = fetch(spec.url)
     if spec.sha256:
         actual = hash_bytes(data)

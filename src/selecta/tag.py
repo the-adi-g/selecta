@@ -3,11 +3,15 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from selecta.config import Settings
 from selecta.db import Analysis, Database, Track, TrackStatus
+
+_log = logging.getLogger(__name__)
+
 
 __all__ = [
     "DEFAULT_GENRE_VOCAB",
@@ -241,6 +245,8 @@ def tag_tracks(db: Database, settings: Settings, *, refresh: bool = False) -> Ta
     tracks = db.tracks_by_status(TrackStatus.ANALYZED)
     if refresh:
         tracks = tracks + db.tracks_by_status(TrackStatus.TAGGED)
+    if tracks:
+        _log.info("tagging %d track(s)%s", len(tracks), " (refresh)" if refresh else "")
     for track in tracks:
         analysis = db.get_analysis(track.id)
         if analysis is None:
@@ -256,6 +262,7 @@ def tag_tracks(db: Database, settings: Settings, *, refresh: bool = False) -> Ta
             )
             write_tags(Path(track.filepath), values)
         except (TagError, OSError) as exc:
+            _log.error("tagging failed for track %d (%s): %s", track.id, track.filepath, exc)
             summary.failed += 1
             summary.failures.append((track.id, str(exc)))
             continue

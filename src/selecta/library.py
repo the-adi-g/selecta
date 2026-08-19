@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import shutil
 import subprocess
@@ -13,6 +14,8 @@ from pathlib import Path
 from selecta.config import Settings
 from selecta.db import Database, EventKind, Track, TrackStatus
 from selecta.hashing import hash_file
+
+_log = logging.getLogger(__name__)
 
 __all__ = [
     "DedupResult",
@@ -308,9 +311,14 @@ def ingest_tracks(
         try:
             ingested = ingest_path(src, settings=settings, reader=hinted, transcoder=transcoder)
         except (OSError, RuntimeError) as exc:  # ffmpeg/move failures must not abort the batch
+            _log.error("ingest failed for track %d (%s): %s", track.id, src, exc)
             summary.failed += 1
             summary.failures.append((track.id, str(exc)))
             continue
+        _log.debug(
+            "ingested %s -> %s%s", src, ingested.path,
+            " (transcoded)" if ingested.transcoded else "",
+        )
         kept = db.update_track_file(
             track.id,
             filepath=str(ingested.path),
@@ -387,6 +395,10 @@ def reconcile(db: Database) -> ReconcileResult:
     result = ReconcileResult()
     for track in db.all_tracks():
         if not Path(track.filepath).exists():
+            _log.info(
+                "forgetting track %d (%s - %s): file gone from %s",
+                track.id, track.artist, track.title, track.filepath,
+            )
             db.record_event(
                 EventKind.TRACK_FORGOTTEN,
                 track_id=track.id,
@@ -444,6 +456,8 @@ def _delete_track(
     # somehow share a path — see ingest collision handling).
     keeper_path = Path(keeper.filepath).resolve() if keeper is not None else None
     if path.exists() and (keeper_path is None or path.resolve() != keeper_path):
+        _log.info("dedup: deleting %s (%s - %s), keeping %s", path, track.artist,
+                  track.title, keeper.filepath if keeper else "nothing")
         path.unlink()
         result.files_deleted.append(str(path))
     if keeper is not None:

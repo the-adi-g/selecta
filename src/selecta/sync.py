@@ -509,7 +509,9 @@ def run_sync(
         from selecta.feeds import is_downloadable_source
 
         if not is_downloadable_source(entry.source):
+            _log.debug("sync: %s is a poll-only feed, skipping sockseek", entry.source)
             continue
+        _log.info("sync: downloading %s via sockseek", entry.source)
         result = _sync_one(
             db,
             entry=entry,
@@ -527,6 +529,10 @@ def run_sync(
         summary.sources_failed += 1 if result.process_failed else 0
 
     db.finish_sync_run(run_id, added=summary.added, failed=summary.failed)
+    _log.info(
+        "sync run #%d finished: %d added, %d failed (%d source(s) errored)",
+        run_id, summary.added, summary.failed, summary.sources_failed,
+    )
     return summary
 
 

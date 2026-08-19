@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -20,6 +21,8 @@ from selecta.library import (
     read_metadata,
 )
 from selecta.sync import AUDIO_SUFFIXES
+
+_log = logging.getLogger(__name__)
 
 __all__ = ["ImportSummary", "collect_audio_files", "import_paths", "sweep_inbox"]
 
@@ -89,6 +92,7 @@ def import_paths(
         try:
             content_hash = hash_file(file)
         except OSError as exc:
+            _log.error("import failed for %s: %s", file, exc)
             summary.failed += 1
             summary.failures.append((str(file), str(exc)))
             continue
@@ -99,6 +103,8 @@ def import_paths(
             if playlist_id is not None:
                 db.add_membership(playlist_id, existing.id)
             if file.resolve() != Path(existing.filepath).resolve():
+                _log.info("import: %s duplicates track %d (%s); removing the copy",
+                          file, existing.id, existing.filepath)
                 file.unlink()
             summary.duplicates += 1
             continue
@@ -116,6 +122,7 @@ def import_paths(
         )
         if playlist_id is not None:
             db.add_membership(playlist_id, track_id)
+        _log.info("imported %s as track %d (%s - %s)", file, track_id, meta.artist, meta.title)
         summary.imported += 1
         summary.track_ids.append(track_id)
 
@@ -143,7 +150,12 @@ def sweep_inbox(
     if inbox is None or not inbox.is_dir():
         return None
     cutoff = now() - min_age_seconds
-    settled = [
-        file for file in collect_audio_files([inbox]) if file.stat().st_mtime <= cutoff
-    ]
+    all_files = collect_audio_files([inbox])
+    settled = [file for file in all_files if file.stat().st_mtime <= cutoff]
+    waiting = len(all_files) - len(settled)
+    if waiting:
+        _log.debug("inbox: %d file(s) modified <%ds ago, leaving for next run",
+                   waiting, int(min_age_seconds))
+    if settled:
+        _log.info("inbox sweep: importing %d file(s) from %s", len(settled), inbox)
     return import_paths(db, settings, settled, reader=reader, transcoder=transcoder)

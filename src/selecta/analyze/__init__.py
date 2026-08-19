@@ -348,10 +348,15 @@ def analyze_tracks(db: Database, analyzer: Analyzer) -> AnalyzeSummary:
     and the run continues.
     """
     summary = AnalyzeSummary()
-    for track in db.tracks_needing_analysis(analyzer.version):
+    pending = db.tracks_needing_analysis(analyzer.version)
+    if pending:
+        _log.info("analyzing %d track(s) (analyzer v%s)", len(pending), analyzer.version)
+    for track in pending:
         try:
             result = analyzer.analyze(Path(track.filepath))
         except Exception as exc:  # noqa: BLE001 - one bad file must not abort the batch
+            _log.error("analysis failed for track %d (%s): %s",
+                       track.id, track.filepath, exc)
             summary.failed += 1
             summary.failures.append((track.id, str(exc)))
             continue
@@ -367,5 +372,10 @@ def analyze_tracks(db: Database, analyzer: Analyzer) -> AnalyzeSummary:
             danceability=result.danceability,
         )
         db.set_status(track.id, TrackStatus.ANALYZED)
+        _log.debug(
+            "analyzed %s - %s: bpm=%s key=%s energy=%s genre=%s",
+            track.artist, track.title, result.bpm, result.camelot,
+            result.energy, result.genre,
+        )
         summary.analyzed += 1
     return summary

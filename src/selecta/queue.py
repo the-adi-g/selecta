@@ -154,6 +154,7 @@ def poll_playlists(
             summary.skipped += 1
             continue
         summary.playlists += 1
+        _log.info("polled %s: %d track(s) listed", feed.source, len(tracks))
         playlist_id = db.upsert_playlist(feed.source, entry.name or feed.default_name)
         matched_ids: set[int] = set()
         for st in tracks:
@@ -177,6 +178,10 @@ def poll_playlists(
         # so `status` can report "removed from playlist, still local".
         for member in db.tracks_in_playlist(playlist_id):
             if member.id not in matched_ids:
+                _log.info(
+                    "poll: %s - %s no longer in %s; marking membership removed",
+                    member.artist, member.title, feed.source,
+                )
                 db.mark_membership_removed(playlist_id, member.id)
         db.mark_playlist_synced(playlist_id)
     return summary
@@ -208,7 +213,10 @@ def drain_queue(
     output_dir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    for item in db.queue_by_status(QueueStatus.PENDING):
+    pending = db.queue_by_status(QueueStatus.PENDING)
+    if pending:
+        _log.info("draining queue: %d pending item(s)", len(pending))
+    for item in pending:
         db.set_queue_status(item.id, QueueStatus.DOWNLOADING)
         source = item.spotify_uri or item.raw_input
         try:

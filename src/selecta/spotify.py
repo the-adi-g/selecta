@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from selecta.config import Secrets
+
+_log = logging.getLogger(__name__)
 
 __all__ = [
     "LIKED_SOURCE",
@@ -130,8 +133,10 @@ def read_playlist_tracks(url: str, secrets: Secrets) -> list[SpotifyTrack]:  # p
 
     token = _user_access_token(secrets)
     if token is not None:
+        _log.debug("spotify: using user token (refresh grant)")
         client = spotipy.Spotify(auth=token, retries=5, backoff_factor=0.8)
     else:
+        _log.debug("spotify: no refresh token; using client-credentials")
         client = spotipy.Spotify(
             auth_manager=SpotifyClientCredentials(
                 client_id=secrets.spotify_client_id,
