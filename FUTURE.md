@@ -35,10 +35,3 @@ of the removed v0.2 features).
   `genres` (blend with the Essentia genre when the model is unsure).
 - **Liked Songs / top tracks / recently played ingestion** — user-library
   scopes; sockseek already supports `spotify-likes` as an input type.
-- **Auto hot cues** — compute cue candidates from analysis (first beat after
-  intro, first drop via the energy/loudness curve, outro start) and deliver
-  A/B/C hot cues through the rekordbox.xml export; manual cues added in
-  rekordbox stay untouched.
-- **Loudness tags (ReplayGain/R128)** — non-destructive loudness values for
-  players outside rekordbox (rekordbox itself uses its own Auto Gain and
-  ignores ReplayGain).

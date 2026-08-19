@@ -168,10 +168,11 @@ def compute_energy(
     danceability: float | None = None,
     spectral_centroid_hz: float | None = None,
 ) -> int:
-    """Map a composite of loudness/danceability/brightness to an integer 1–10.
+    """Map a composite of loudness/danceability/brightness to an integer 1–5.
 
-    Each input is normalized to 0..1 then weighted; missing inputs drop out and
-    the remaining weights renormalize. The result is clamped to ``[1, 10]``.
+    The scale matches the star rating written to files (1–5). Each input is
+    normalized to 0..1 then weighted; missing inputs drop out and the
+    remaining weights renormalize. The result is clamped to ``[1, 5]``.
 
     * loudness: ``-60 dB`` (silent) → 0, ``0 dB`` → 1.
     * danceability: already 0..1.
@@ -189,7 +190,7 @@ def compute_energy(
         return 1
     total_weight = sum(w for _, w in components)
     score = sum(v * w for v, w in components) / total_weight  # 0..1
-    return max(1, min(10, round(1 + score * 9)))
+    return max(1, min(5, round(1 + score * 4)))
 
 
 # --- Composed analyzer --------------------------------------------------

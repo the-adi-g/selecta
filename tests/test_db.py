@@ -134,6 +134,23 @@ def test_on_disk_db_creates_parent_dir(tmp_path: Path) -> None:
     assert db_path.exists()
 
 
+def test_energy_scale_migration_collapses_legacy_values() -> None:
+    # Simulate a pre-m6 database: insert a 1-10 energy, then re-run migrate.
+    from selecta.db import _MIGRATIONS, connect, migrate
+
+    conn = connect(":memory:")
+    for fn in _MIGRATIONS[:5]:
+        fn(conn)
+    conn.execute("INSERT INTO tracks (content_hash, filepath, status, added_at) "
+                 "VALUES ('h', '/a.flac', 'analyzed', 'now')")
+    conn.execute("INSERT INTO analysis (track_id, analyzer_version, energy, analyzed_at) "
+                 "VALUES (1, '1', 9, 'now')")
+    conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
+    conn.execute("INSERT INTO schema_version (version) VALUES (5)")
+    migrate(conn)
+    assert conn.execute("SELECT energy FROM analysis").fetchone()[0] == 5
+
+
 def test_migrations_registered_in_numeric_order() -> None:
     # The registry is definition-ordered and index == schema version, so a
     # migration defined out of order re-runs an old step on existing DBs.

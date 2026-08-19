@@ -67,18 +67,18 @@ def test_camelot_rejects_garbage(garbage: str) -> None:
 
 def test_energy_bounds() -> None:
     assert compute_energy(loudness_db=-60.0) == 1
-    assert compute_energy(loudness_db=0.0) == 10
+    assert compute_energy(loudness_db=0.0) == 5
     assert compute_energy() == 1  # no inputs -> floor
 
 
 def test_energy_is_in_range_for_mixed_inputs() -> None:
     e = compute_energy(loudness_db=-12.0, danceability=0.7, spectral_centroid_hz=3000.0)
-    assert 1 <= e <= 10
+    assert 1 <= e <= 5
 
 
 def test_energy_renormalizes_missing_components() -> None:
     # danceability alone at 1.0 should still reach the top of the scale.
-    assert compute_energy(danceability=1.0) == 10
+    assert compute_energy(danceability=1.0) == 5
 
 
 # --------------------------------------------------------------------------- #
@@ -341,9 +341,9 @@ def test_mean_over_patches_reduces_axis0() -> None:
 
 
 def test_loudness_feeds_energy_composite() -> None:
-    # A loud, danceable track should land high on the 1-10 energy scale.
+    # A loud, danceable track should land high on the 1-5 energy scale.
     energy = compute_energy(loudness_db=_rms_dbfs([0.5] * 1000), danceability=0.9)
-    assert 1 <= energy <= 10
+    assert 1 <= energy <= 5
 
 
 # --------------------------------------------------------------------------- #

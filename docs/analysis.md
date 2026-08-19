@@ -11,7 +11,7 @@ local analysis of the audio.
 | BPM | Essentia `RhythmExtractor2013` | `analysis.bpm` |
 | Key | `keyfinder-cli` (subprocess) → Camelot | falls back to Essentia `KeyExtractor` automatically if missing |
 | Genre / Mood / Danceability | Essentia MTG pretrained models | models fetched + cached on first run |
-| Energy (1–10) | composite (below) | derived, not a model output |
+| Energy (1–5) | composite (below) | derived, not a model output; doubles as the star rating |
 
 Results are cached in SQLite keyed to the track's content hash and recomputed
 only when `analysis.analyzer_version` changes.
@@ -45,7 +45,8 @@ input yields no Camelot code rather than a guess.
 
 ## Energy formula
 
-Energy is an integer **1–10** from a weighted composite. Each input is
+Energy is an integer **1–5** — the same scale as the star rating written to
+files — from a weighted composite. Each input is
 normalized to `0..1`, weighted, and any missing input drops out (the remaining
 weights renormalize):
 
@@ -57,10 +58,10 @@ weights renormalize):
 
 ```
 score  = Σ(value · weight) / Σ(weight present)        # 0..1
-energy = clamp(round(1 + score · 9), 1, 10)
+energy = clamp(round(1 + score · 4), 1, 5)
 ```
 
-So `-60 dB` → energy 1, `0 dB` → energy 10. With no inputs available the energy
+So `-60 dB` → energy 1, `0 dB` → energy 5. With no inputs available the energy
 floors at 1. (Implemented in `selecta.analyze.compute_energy`.)
 
 ## Controlled vocabulary
@@ -88,7 +89,7 @@ column, in the correct container per format:
 |---|---|---|---|---|
 | BPM | `TBPM` | `BPM` | `tmpo` | BPM |
 | Key (Camelot) | `TKEY` | `INITIALKEY` | `----:com.apple.iTunes:initialkey` | Key |
-| Rating (energy 1–10 → 1–5★) | `POPM` | `RATING` (0–100) | `rate` | Rating |
+| Rating (= energy, 1–5★) | `POPM` | `RATING` (0–100) | `rate` | Rating |
 | Comment (`From <playlists>`) | `COMM` | `COMMENT` | `©cmt` | Comments |
 | Genre | `TCON` | `GENRE` | `©gen` | Genre |
 | Grouping (mood) | `GRP1` | `GROUPING` | `©grp` | Grouping |
@@ -98,8 +99,7 @@ column, in the correct container per format:
 - The **Camelot code** (e.g. `8A`) goes in the key field so the rekordbox Key
   column sorts harmonically. (The musical spelling, e.g. `Am`, stays in the
   database only.)
-- **Energy** becomes the star rating: 1–2 → ★, 3–4 → ★★, 5–6 → ★★★,
-  7–8 → ★★★★, 9–10 → ★★★★★. The full 1–10 value is kept in the database.
+- **Energy** (1–5) *is* the star rating — one scale everywhere.
 - The **comment** carries only the source playlists (`From Bamboo set
   skeleton, desi x electronic`) — rekordbox Intelligent Playlists can filter
   Comments but not Grouping, so this is what makes per-playlist smart crates
@@ -142,12 +142,8 @@ hashes, breaking idempotency — deliberately avoided.
 ### Cue points
 
 Hot cues live in rekordbox's database, not in file tags, so selecta cannot set
-them via tagging. Two options: set them manually in rekordbox (they survive
-selecta re-runs untouched), or — a planned feature (see `FUTURE.md`) —
-selecta could compute cue candidates from its analysis (first beat, first
-drop via the energy curve, outro start) and deliver them through a
-`rekordbox.xml` collection export, which rekordbox can import including
-POSITION marks.
+them via tagging. Set them in rekordbox — they survive selecta re-runs and
+Reload Tags untouched.
 
 ### Export to a USB stick (CDJs)
 

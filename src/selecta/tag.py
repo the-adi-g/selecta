@@ -89,10 +89,10 @@ class TagValues:
 
     @property
     def rating_stars(self) -> int | None:
-        """Energy (1-10) as a 1-5 star rating: 1-2→1★ … 9-10→5★."""
+        """Energy is the 1-5 star rating (legacy 1-10 values collapse)."""
         if self.energy is None:
             return None
-        return max(1, min(5, (self.energy + 1) // 2))
+        return max(1, min(5, (self.energy + 1) // 2 if self.energy > 5 else self.energy))
 
     @property
     def comment(self) -> str | None:

@@ -231,6 +231,14 @@ def _m0005_membership_removed(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE playlist_tracks ADD COLUMN removed_at TEXT")
 
 
+@_migration
+def _m0006_energy_scale(conn: sqlite3.Connection) -> None:
+    # Energy moved from a 1-10 to a 1-5 scale (it IS the star rating now).
+    conn.execute(
+        "UPDATE analysis SET energy = (energy + 1) / 2 WHERE energy IS NOT NULL AND energy > 5"
+    )
+
+
 # --- Connection + migration ---------------------------------------------
 
 

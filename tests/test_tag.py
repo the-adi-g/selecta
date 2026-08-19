@@ -50,11 +50,12 @@ def test_tagvalues_comment_is_lean() -> None:
     assert TagValues().comment is None
 
 
-def test_tagvalues_rating_maps_energy_to_stars() -> None:
+def test_tagvalues_rating_is_energy() -> None:
     assert TagValues(energy=1).rating_stars == 1
-    assert TagValues(energy=2).rating_stars == 1
-    assert TagValues(energy=5).rating_stars == 3
-    assert TagValues(energy=9).rating_stars == 5
+    assert TagValues(energy=3).rating_stars == 3
+    assert TagValues(energy=5).rating_stars == 5
+    # legacy 1-10 values collapse rather than clamp
+    assert TagValues(energy=7).rating_stars == 4
     assert TagValues(energy=10).rating_stars == 5
     assert TagValues().rating_stars is None
 
@@ -108,7 +109,7 @@ def test_source_names_are_stripped(flac_file: Path) -> None:
 def test_flac_round_trip(flac_file: Path) -> None:
     import mutagen
 
-    values = TagValues(bpm=128.4, key="Am", camelot="8A", energy=7, genre="House",
+    values = TagValues(bpm=128.4, key="Am", camelot="8A", energy=4, genre="House",
                        mood="Peak", playlists=("Inbox",), grouping="Peak")
     write_tags(flac_file, values)
 
@@ -171,7 +172,7 @@ def test_tag_tracks_advances_status_and_groups_source(flac_file: Path) -> None:
     settings = Settings.model_validate({"library": {"path": str(flac_file.parent)}})
     tid = db.upsert_track(content_hash="h", filepath=str(flac_file), artist="Bicep", title="Glue")
     db.set_status(tid, TrackStatus.ANALYZED)
-    db.record_analysis(tid, analyzer_version="1", bpm=128, camelot="8A", energy=6,
+    db.record_analysis(tid, analyzer_version="1", bpm=128, camelot="8A", energy=3,
                        genre="deep house", mood="party")
     pid = db.upsert_playlist("spotify://p", "Inbox")
     db.add_membership(pid, tid)
@@ -208,7 +209,7 @@ def test_mp3_round_trip(make_clip: Callable[..., Path]) -> None:
     import mutagen
 
     mp3 = _encode(make_clip, "track", "libmp3lame", ".mp3")
-    write_tags(mp3, TagValues(bpm=130, key="Am", camelot="8A", energy=8, genre="Techno",
+    write_tags(mp3, TagValues(bpm=130, key="Am", camelot="8A", energy=4, genre="Techno",
                               playlists=("Inbox",), grouping="Peak"))
     audio = mutagen.File(mp3)
     assert audio["TBPM"].text == ["130"]
