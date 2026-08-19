@@ -113,10 +113,13 @@ def sync_step(db: Database, ctx: PipelineContext) -> SyncStep:
         entries=ctx.watchlist.entries,
         secrets=ctx.secrets,
         binary=ensure_downloader(ctx.paths, ctx.settings),
-        output_dir=ctx.paths.downloads_dir,
+        # Download straight into the library: sockseek's skip-existing check
+        # then sees what is already there instead of re-fetching it, and there
+        # is exactly one place files ever live. Ingest renames in place.
+        output_dir=ctx.settings.library.path,
         work_dir=ctx.paths.data_dir,
     )
-    # Ingest organizes downloads into the library (WAV→FLAC, name_format).
+    # Ingest organizes downloads into the library layout (WAV→FLAC, name_format).
     return SyncStep(sync=summary, ingest=ingest_tracks(db, ctx.settings))
 
 
@@ -137,7 +140,7 @@ def poll_and_drain_step(db: Database, ctx: PipelineContext) -> PollDrainStep:
             ctx.settings,
             ctx.secrets,
             binary=ensure_downloader(ctx.paths, ctx.settings),
-            output_dir=ctx.paths.downloads_dir,
+            output_dir=ctx.settings.library.path,
             work_dir=ctx.paths.data_dir,
         )
         ingest_tracks(db, ctx.settings)
