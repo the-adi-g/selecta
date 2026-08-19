@@ -28,6 +28,8 @@ library:
   path: /data/library          # REQUIRED — root of the canonical library
   name_format: "{artist} - {title}"   # tokens: {artist}{title}{album}; "/" makes subdirs
   transcode_wav_to_flac: true  # .wav has no tag container
+  inbox_path: null             # optional watched folder: drop audio files there and
+                               # every `run` imports them (keep it OUTSIDE library.path)
 
 sync:
   preferred_format: flac       # flac | mp3 | m4a | ogg | any
@@ -70,9 +72,19 @@ entries:
       preferred_format: flac
 ```
 
-Entries are Spotify playlist URLs — manage them with `selecta add <url>`.
+Entries are watchable **feeds** — manage them with `selecta add <source>`:
+
+- a Spotify playlist URL;
+- `spotify:liked` / `spotify:top` — your Liked Songs / Top Tracks (needs the
+  scopes from `selecta spotify-auth`, once);
+- a local `.txt` list (one `Artist - Title` per line, `#` comments; stored as
+  an absolute path). Missing lines are searched on Soulseek every run; deleted
+  lines show up under "removed from playlist" in `status`.
+
 For a one-off track, use `selecta enqueue "Artist - Title"` instead; it goes
-into the queue, not the watchlist.
+into the queue, not the watchlist. Manual imports (`selecta import --playlist X`)
+create playlists with source `manual:X` — same membership tracking, and the
+name rides in the file's Comment tag (`From X`).
 
 ## `.env` (secrets only)
 

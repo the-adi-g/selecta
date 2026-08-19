@@ -54,9 +54,15 @@ That's all the current pipeline needs. The rest of this page is about *more*.
 | **Create / edit / reorder playlists** | ❌ | ✅ (`playlist-modify-public/-private`) |
 | **Follow / unfollow** | ❌ | ✅ (`user-follow-modify`) |
 
-So: **reading your whole library and *writing* playlists back needs the OAuth
-flow.** selecta doesn't ship that yet — it's the main thing to add for the
-"reorganise my music and playlists" goal.
+So: **reading your whole library needs the OAuth flow — and selecta ships it**:
+run `selecta spotify-auth` once. It opens the browser, uses the same
+`http://127.0.0.1:48721/callback` redirect the app already whitelists, asks for
+`playlist-read-private`, `playlist-read-collaborative`, `user-library-read`,
+and `user-top-read`, and saves the refresh token into `.env`. After that,
+`selecta add spotify:liked` and `selecta add spotify:top` behave exactly like
+watched playlists. (Tokens minted by sockseek's own login lack the library
+scopes — if a poll 403s, re-run `selecta spotify-auth`.) Playlist *writing*
+scopes are still not requested — selecta never modifies your Spotify data.
 
 ## Keeping track of your stuff
 

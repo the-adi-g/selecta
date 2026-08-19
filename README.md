@@ -152,14 +152,17 @@ selecta run         # sync → dedup → analyze → tag
 | `guide` | A hands-on walkthrough of the whole workflow. |
 | `init` | Interactive wizard; writes `settings.yaml`, `watchlist.yaml`, `.env`; fetches sockseek. |
 | `doctor` | Probes deps (ffmpeg, sockseek, keyfinder-cli, Essentia, write access) and fetches sockseek if missing; non-zero exit if a required item is absent. |
-| `add <playlist-url>` | Watch a Spotify playlist (`--name` labels it for Grouping tags). |
+| `add <source>` | Watch a source: Spotify playlist URL, `spotify:liked`, `spotify:top`, or a local `.txt` list (one `Artist - Title` per line). `--name` labels it. |
 | `enqueue <url\|query>` | Queue one track (Spotify link or `artist - title`); downloads on the next run. |
+| `import <paths…>` | Move your own audio files into the library (`--playlist` attaches them to a named collection); dedups, analyzes, and tags them. |
+| `spotify-auth` | One-time browser login; saves a refresh token with the scopes Liked Songs / Top Tracks need. |
 | `sync` | Download missing tracks via sockseek; upsert tracks + playlist membership. |
-| `dedup` | Collapse duplicates (content hash + normalized artist/title; prefer lossless). |
+| `dedup` | Collapse duplicates (content hash + ISRC + normalized artist/title; prefer lossless). |
 | `analyze` | Compute BPM/key/Camelot/energy/genre/mood for new tracks; cache in SQLite. |
 | `tag` | Write analysis into file tags (the fields rekordbox reads). |
 | `status` | Counts by status, last sync, backlog, queue. |
-| `run` | Chain `sync → poll → drain → dedup → analyze → tag` (what the scheduler calls). |
+| `history` | What changed: adds, removals, better-copy replacements, playlist changes (`--since 7d`). |
+| `run` | Chain `sync → poll → drain → inbox import → dedup → analyze → tag` (what the scheduler calls). |
 
 Global flags: `--config <dir>`, `--data <dir>`, `--verbose`, `--log-file`.
 

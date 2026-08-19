@@ -1,11 +1,12 @@
-# Secrets — never commit (PRD §12). Only the example template is tracked.
+# Secrets — never commit. Only the example template is tracked.
 .env
 .env.*
 !.env.example
 
-# Runtime state: downloaded sldl binary, the library/data, SQLite db, model cache
-data/
-bin/
+# Runtime state (repo-root only): downloaded sockseek binary, library/data,
+# SQLite db, model cache
+/data/
+/bin/
 
 # User-generated config written by setup.sh / the wizard (not the examples)
 docker/config/
@@ -16,6 +17,11 @@ config/watchlist.yaml
 *.sqlite3
 models/
 .cache/
+
+# Logs and detached-run droppings
+*.log
+logs/
+nohup.out
 
 # Python build/runtime artifacts
 __pycache__/
@@ -31,6 +37,8 @@ venv/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.coverage
+htmlcov/
 
 # OS / editor cruft
 .DS_Store

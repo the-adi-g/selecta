@@ -146,8 +146,16 @@ import into rekordbox (manual, by design).
 
 - `{APP_NAME} add <spotify playlist url>` — watch a playlist. Every `run`
   re-polls it and fetches what's new.
+- `{APP_NAME} add spotify:liked` / `spotify:top` — watch your Liked Songs or
+  Top Tracks the same way (needs `{APP_NAME} spotify-auth` once).
+- `{APP_NAME} add mylist.txt` — watch a local list: one `Artist - Title`
+  per line, `#` comments; edits are picked up every run.
 - `{APP_NAME} enqueue "Artist - Title"` (or a Spotify track link) — queue a
   single track for the next run.
+- `{APP_NAME} import <files/folders> --playlist Name` — move music you
+  already own into the library (deduped, analyzed, tagged). Or set
+  `library.inbox_path` in settings.yaml and drop files there — every `run`
+  sweeps it.
 
 ## 3. Run
 
@@ -155,6 +163,8 @@ import into rekordbox (manual, by design).
   queue, dedup (keeps the best copy), analyze, tag.
 - `{APP_NAME} status` — where things stand; safe to re-run everything, work
   already done is skipped.
+- `{APP_NAME} history --since 7d` — what changed: new tracks, removals,
+  playlist changes.
 - Files land in your configured library path, named
   `{{artist}} - {{title}}` by default (see `settings.yaml`).
 
