@@ -10,6 +10,7 @@ from pathlib import Path
 from selecta import APP_NAME
 from selecta.config import Settings
 from selecta.db import Analysis, Database, TrackStatus
+from selecta.hashing import hash_file
 
 _log = logging.getLogger(__name__)
 
@@ -268,7 +269,17 @@ def tag_tracks(db: Database, settings: Settings, *, refresh: bool = False) -> Ta
                 mood_vocab=mood_vocab,
                 source_names=db.playlist_names_for_track(track.id),
             )
-            write_tags(Path(track.filepath), values)
+            path = Path(track.filepath)
+            write_tags(path, values)
+            # Writing tags changes the file's bytes: refresh the stored
+            # content hash or every tagged file looks "new" to hash-based
+            # dedup and import forever after.
+            db.update_track_file(
+                track.id,
+                filepath=track.filepath,
+                content_hash=hash_file(path),
+                format=track.format,
+            )
         except (TagError, OSError) as exc:
             _log.error("tagging failed for track %d (%s): %s", track.id, track.filepath, exc)
             summary.failed += 1

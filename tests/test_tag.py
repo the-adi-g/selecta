@@ -230,3 +230,38 @@ def test_m4a_round_trip(make_clip: Callable[..., Path]) -> None:
     assert audio["tmpo"] == [126]
     assert audio["\xa9gen"] == ["House"]
     assert bytes(audio["----:com.apple.iTunes:initialkey"][0]).decode() == "9A"
+
+
+def test_tagging_refreshes_content_hash(tmp_path: Path) -> None:
+    """Tag writes change file bytes; the stored hash must follow (or every
+    tagged file looks new to hash dedup and import forever)."""
+    import numpy as np
+    import soundfile as sf
+
+    from selecta.config import Settings
+    from selecta.db import Database, TrackStatus
+    from selecta.hashing import hash_file
+    from selecta.tag import tag_tracks
+
+    clip = tmp_path / "a.flac"
+    t = np.linspace(0, 0.3, 6615, endpoint=False)
+    sf.write(clip, (0.2 * np.sin(2 * np.pi * 220 * t)).astype("float32"), 22050)
+
+    db = Database.open(":memory:")
+    original_hash = hash_file(clip)
+    tid = db.upsert_track(
+        content_hash=original_hash, filepath=str(clip), artist="Bicep", title="Glue",
+        format="flac", status=TrackStatus.ANALYZED,
+    )
+    db.record_analysis(tid, analyzer_version="2", bpm=124.0, key="Am", camelot="8A",
+                       energy=3, genre="House", mood="party", danceability=0.8)
+
+    settings = Settings.model_validate({"library": {"path": str(tmp_path)}})
+    summary = tag_tracks(db, settings)
+    assert summary.tagged == 1
+
+    track = db.get_track(tid)
+    assert track is not None
+    on_disk = hash_file(clip)
+    assert track.content_hash == on_disk  # refreshed
+    assert on_disk != original_hash  # tags really did change the bytes
