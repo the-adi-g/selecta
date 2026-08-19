@@ -107,7 +107,8 @@ def test_full_run_sync_mocked(tmp_path: Path) -> None:
     assert audio["BPM"] == ["124"]
     assert audio["INITIALKEY"] == ["8A"]  # camelot in the key field
     assert audio["GENRE"] == ["House"]  # vocab-mapped from "deep house"
-    assert audio["GROUPING"] == ["Peak | Inbox"]  # mood + source playlist
+    assert audio["GROUPING"] == ["Peak"]  # mood; playlists ride in the comment
+    assert audio["COMMENT"] == ["From Inbox"]
 
     # 6) re-running the back half does no redundant work (idempotent).
     assert analyze_tracks(db, analyzer).analyzed == 0

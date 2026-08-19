@@ -88,19 +88,23 @@ class TagValues:
         return self.camelot or self.key
 
     @property
+    def rating_stars(self) -> int | None:
+        """Energy (1-10) as a 1-5 star rating: 1-2→1★ … 9-10→5★."""
+        if self.energy is None:
+            return None
+        return max(1, min(5, (self.energy + 1) // 2))
+
+    @property
     def comment(self) -> str | None:
-        parts: list[str] = []
-        if self.key:
-            parts.append(f"Key {self.key}")
-        if self.camelot:
-            parts.append(f"Camelot {self.camelot}")
-        if self.energy is not None:
-            parts.append(f"Energy {self.energy}")
+        """Lean by design: only what no other field carries.
+
+        Key/Camelot live in the key field, energy in the star rating, mood in
+        Grouping — the comment carries just the source playlists, because
+        rekordbox Intelligent Playlists can filter Comments but not Grouping.
+        """
         if self.playlists:
-            # rekordbox Intelligent Playlists can filter Comments but not
-            # Grouping, so playlist names ride here too ("From ...").
-            parts.append("From " + ", ".join(self.playlists))
-        return " | ".join(parts) or None
+            return "From " + ", ".join(self.playlists)
+        return None
 
 
 # --- Format-aware writers -----------------------------------------------
@@ -122,8 +126,13 @@ def write_tags(path: Path, values: TagValues) -> None:
     writer(path, values)
 
 
+# POPM uses 0-255; the de-facto star scale most players (and rekordbox's tag
+# reader) understand.
+_POPM_BY_STARS = {1: 51, 2: 102, 3: 153, 4: 204, 5: 255}
+
+
 def _write_mp3(path: Path, values: TagValues) -> None:
-    from mutagen.id3 import COMM, GRP1, ID3, TBPM, TCON, TKEY, ID3NoHeaderError
+    from mutagen.id3 import COMM, GRP1, ID3, POPM, TBPM, TCON, TKEY, ID3NoHeaderError
 
     try:
         tags = ID3(path)
@@ -140,6 +149,8 @@ def _write_mp3(path: Path, values: TagValues) -> None:
         tags.setall("COMM", [COMM(encoding=3, lang="eng", desc="", text=values.comment)])
     if values.grouping:
         tags.setall("GRP1", [GRP1(encoding=3, text=values.grouping)])
+    if values.rating_stars is not None:
+        tags.setall("POPM", [POPM(email="selecta", rating=_POPM_BY_STARS[values.rating_stars])])
     tags.save(path)
 
 
@@ -159,6 +170,9 @@ def _write_vorbis(path: Path, values: TagValues) -> None:
         audio["COMMENT"] = values.comment
     if values.grouping:
         audio["GROUPING"] = values.grouping
+    if values.rating_stars is not None:
+        # 0-100 convention (stars * 20) — the widely-read Vorbis rating form.
+        audio["RATING"] = str(values.rating_stars * 20)
     audio.save()
 
 
@@ -177,6 +191,8 @@ def _write_mp4(path: Path, values: TagValues) -> None:
         audio["\xa9cmt"] = [values.comment]
     if values.grouping:
         audio["\xa9grp"] = [values.grouping]
+    if values.rating_stars is not None:
+        audio["rate"] = [values.rating_stars * 20]  # 0-100 scale
     audio.save()
 
 
@@ -198,7 +214,6 @@ def _build_values(
     source_names: list[str],
 ) -> TagValues:
     mood = map_vocab(analysis.mood, mood_vocab)
-    grouping_parts = [p for p in [mood, *source_names] if p]
     return TagValues(
         bpm=analysis.bpm,
         key=analysis.key,
@@ -207,7 +222,7 @@ def _build_values(
         genre=map_vocab(analysis.genre, genre_vocab),
         mood=mood,
         playlists=tuple(n for n in source_names if n),
-        grouping=" | ".join(dict.fromkeys(grouping_parts)) or None,
+        grouping=mood,  # playlists live in the comment (filterable there)
     )
 
 

@@ -43,10 +43,20 @@ def test_tagvalues_key_field_prefers_camelot() -> None:
     assert TagValues(key="Am").key_field == "Am"
 
 
-def test_tagvalues_comment_composes_key_camelot_energy() -> None:
-    comment = TagValues(key="Am", camelot="8A", energy=7).comment
-    assert comment == "Key Am | Camelot 8A | Energy 7"
+def test_tagvalues_comment_is_lean() -> None:
+    # Key/Camelot live in the key field, energy in the rating — the comment
+    # carries only what has no other home (source playlists).
+    assert TagValues(key="Am", camelot="8A", energy=7).comment is None
     assert TagValues().comment is None
+
+
+def test_tagvalues_rating_maps_energy_to_stars() -> None:
+    assert TagValues(energy=1).rating_stars == 1
+    assert TagValues(energy=2).rating_stars == 1
+    assert TagValues(energy=5).rating_stars == 3
+    assert TagValues(energy=9).rating_stars == 5
+    assert TagValues(energy=10).rating_stars == 5
+    assert TagValues().rating_stars is None
 
 
 # --------------------------------------------------------------------------- #
@@ -66,7 +76,7 @@ def flac_file(tmp_path: Path) -> Path:
 
 def test_comment_includes_playlists_for_smart_lists() -> None:
     values = TagValues(key="Am", camelot="8A", energy=7, playlists=("Inbox", "Peak Hour"))
-    assert values.comment == "Key Am | Camelot 8A | Energy 7 | From Inbox, Peak Hour"
+    assert values.comment == "From Inbox, Peak Hour"
 
 
 def test_tag_tracks_refresh_rewrites_tagged(flac_file: Path) -> None:
@@ -92,23 +102,23 @@ def test_source_names_are_stripped(flac_file: Path) -> None:
     import mutagen
 
     audio = mutagen.File(flac_file)
-    assert audio["GROUPING"] == ["Peak | Bamboo set skeleton"]  # no trailing space
-    assert "From Bamboo set skeleton" in audio["COMMENT"][0]
+    assert audio["COMMENT"] == ["From Bamboo set skeleton"]  # no trailing space
 
 
 def test_flac_round_trip(flac_file: Path) -> None:
     import mutagen
 
     values = TagValues(bpm=128.4, key="Am", camelot="8A", energy=7, genre="House",
-                       mood="Peak", grouping="Peak | Inbox")
+                       mood="Peak", playlists=("Inbox",), grouping="Peak")
     write_tags(flac_file, values)
 
     audio = mutagen.File(flac_file)
     assert audio["BPM"] == ["128"]  # rounded
     assert audio["INITIALKEY"] == ["8A"]  # camelot in key field
     assert audio["GENRE"] == ["House"]
-    assert "Camelot 8A" in audio["COMMENT"][0]
-    assert audio["GROUPING"] == ["Peak | Inbox"]
+    assert audio["COMMENT"] == ["From Inbox"]
+    assert audio["GROUPING"] == ["Peak"]
+    assert audio["RATING"] == ["80"]  # energy 7 -> 4 stars -> 80/100
 
 
 def test_flac_tagging_is_idempotent(flac_file: Path) -> None:
@@ -172,8 +182,9 @@ def test_tag_tracks_advances_status_and_groups_source(flac_file: Path) -> None:
 
     audio = mutagen.File(flac_file)
     assert audio["GENRE"] == ["House"]  # mapped via vocab
-    # Grouping = mapped mood ("Peak") + source playlist name ("Inbox").
-    assert audio["GROUPING"] == ["Peak | Inbox"]
+    assert audio["GROUPING"] == ["Peak"]  # mood only
+    assert audio["COMMENT"] == ["From Inbox"]  # playlists (filterable field)
+    assert audio["RATING"] == ["60"]  # energy 6 -> 3 stars
 
 
 # --------------------------------------------------------------------------- #
@@ -198,12 +209,13 @@ def test_mp3_round_trip(make_clip: Callable[..., Path]) -> None:
 
     mp3 = _encode(make_clip, "track", "libmp3lame", ".mp3")
     write_tags(mp3, TagValues(bpm=130, key="Am", camelot="8A", energy=8, genre="Techno",
-                              grouping="Peak | Inbox"))
+                              playlists=("Inbox",), grouping="Peak"))
     audio = mutagen.File(mp3)
     assert audio["TBPM"].text == ["130"]
     assert audio["TKEY"].text == ["8A"]
     assert audio["TCON"].text == ["Techno"]
-    assert "Camelot 8A" in audio["COMM::eng"].text[0]
+    assert audio["COMM::eng"].text == ["From Inbox"]
+    assert audio["POPM:selecta"].rating == 204  # energy 8 -> 4 stars
 
 
 @pytest.mark.native

@@ -88,15 +88,23 @@ column, in the correct container per format:
 |---|---|---|---|---|
 | BPM | `TBPM` | `BPM` | `tmpo` | BPM |
 | Key (Camelot) | `TKEY` | `INITIALKEY` | `----:com.apple.iTunes:initialkey` | Key |
-| Comment (key + Camelot + energy) | `COMM` | `COMMENT` | `©cmt` | Comments |
+| Rating (energy 1–10 → 1–5★) | `POPM` | `RATING` (0–100) | `rate` | Rating |
+| Comment (`From <playlists>`) | `COMM` | `COMMENT` | `©cmt` | Comments |
 | Genre | `TCON` | `GENRE` | `©gen` | Genre |
-| Grouping (mood + source playlist) | `GRP1` | `GROUPING` | `©grp` | Grouping |
+| Grouping (mood) | `GRP1` | `GROUPING` | `©grp` | Grouping |
 
-**Design choice:** the **Camelot code** (e.g. `8A`) goes in the key field so the
-rekordbox Key column sorts harmonically. The musical key and energy travel in
-the comment (`Key Am | Camelot 8A | Energy 7`). Energy has no native rekordbox
-field, which is why it rides in Comments; mood has none either, so it rides in
-Grouping alongside the source playlist name.
+**Design choices (one home per fact — nothing is duplicated across fields):**
+
+- The **Camelot code** (e.g. `8A`) goes in the key field so the rekordbox Key
+  column sorts harmonically. (The musical spelling, e.g. `Am`, stays in the
+  database only.)
+- **Energy** becomes the star rating: 1–2 → ★, 3–4 → ★★, 5–6 → ★★★,
+  7–8 → ★★★★, 9–10 → ★★★★★. The full 1–10 value is kept in the database.
+- The **comment** carries only the source playlists (`From Bamboo set
+  skeleton, desi x electronic`) — rekordbox Intelligent Playlists can filter
+  Comments but not Grouping, so this is what makes per-playlist smart crates
+  possible.
+- **Grouping** carries the mood word (Peak/Chill/Deep/…).
 
 `.wav` has no tag container, so WAV is transcoded to FLAC on ingest (default on).
 
@@ -119,3 +127,38 @@ Grouping alongside the source playlist name.
 
 Re-running selecta and re-importing is safe: tagging is idempotent and replaces
 only the mapped fields, leaving your cues/beatgrids and other metadata intact.
+After changing the vocab or tag layout, `selecta tag --refresh` re-writes every
+file without re-analyzing audio — follow it with **Reload Tags** in rekordbox.
+
+### Volume / gain
+
+selecta never alters audio ­— no normalization, no transcoding beyond WAV→FLAC.
+Loudness matching is rekordbox's job: enable **Auto Gain** (Preferences →
+Analysis: analyze gain; and on the CDJ/mixer side, Auto Gain uses the analyzed
+value) and every track plays at matched loudness without touching the files.
+Destructive normalization would re-encode lossy files and change content
+hashes, breaking idempotency — deliberately avoided.
+
+### Cue points
+
+Hot cues live in rekordbox's database, not in file tags, so selecta cannot set
+them via tagging. Two options: set them manually in rekordbox (they survive
+selecta re-runs untouched), or — a planned feature (see `FUTURE.md`) —
+selecta could compute cue candidates from its analysis (first beat, first
+drop via the energy curve, outro start) and deliver them through a
+`rekordbox.xml` collection export, which rekordbox can import including
+POSITION marks.
+
+### Export to a USB stick (CDJs)
+
+1. Format the stick **FAT32** (safest across CDJ generations; exFAT works on
+   CDJ-3000/newer). On macOS: Disk Utility → Erase → MS-DOS (FAT) with MBR.
+2. In rekordbox, make sure the library is analyzed (waveforms/grids) and your
+   playlists/Intelligent Playlists are set up.
+3. Plug the stick in — it appears under **Devices**. Drag playlists onto it,
+   or use the **Sync Manager** to select which playlists stay synced.
+4. rekordbox writes the audio, its database, waveforms, grids, hot cues, and
+   all tag metadata to the stick. Eject via rekordbox.
+
+Repeat step 3 after each selecta run + Reload Tags; Sync Manager makes it
+one click.
