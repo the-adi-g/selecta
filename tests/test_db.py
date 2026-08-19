@@ -25,6 +25,7 @@ def test_migrations_create_all_tables(db: Database) -> None:
         "playlists",
         "playlist_tracks",
         "sync_runs",
+        "events",
         "schema_version",
     } <= names
 
@@ -149,6 +150,55 @@ def test_energy_scale_migration_collapses_legacy_values() -> None:
     conn.execute("INSERT INTO schema_version (version) VALUES (5)")
     migrate(conn)
     assert conn.execute("SELECT energy FROM analysis").fetchone()[0] == 5
+
+
+def test_channel_migration_backfills_sync() -> None:
+    # A pre-m7 database's existing tracks must come out with channel='sync'.
+    from selecta.db import _MIGRATIONS, connect, migrate
+
+    conn = connect(":memory:")
+    for fn in _MIGRATIONS[:6]:
+        fn(conn)
+    conn.execute("INSERT INTO tracks (content_hash, filepath, status, added_at) "
+                 "VALUES ('h', '/a.flac', 'tagged', 'now')")
+    conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
+    conn.execute("INSERT INTO schema_version (version) VALUES (6)")
+    migrate(conn)
+    assert conn.execute("SELECT channel FROM tracks").fetchone()[0] == "sync"
+
+
+def test_upsert_preserves_channel_on_conflict(db: Database) -> None:
+    from selecta.db import SourceChannel
+
+    track_id = db.upsert_track(content_hash="c1", filepath="/a.flac",
+                               channel=SourceChannel.IMPORT)
+    db.upsert_track(content_hash="c1", filepath="/b.flac", channel=SourceChannel.SYNC)
+    track = db.get_track(track_id)
+    assert track is not None and track.channel == "import"
+
+
+def test_upsert_emits_single_track_added_event(db: Database) -> None:
+    from selecta.db import EventKind
+
+    db.upsert_track(content_hash="e1", filepath="/a.flac", title="Glue", artist="Bicep")
+    db.upsert_track(content_hash="e1", filepath="/a.flac", title="Glue", artist="Bicep")
+    events = db.events_since("1970")
+    added = [e for e in events if e.kind == EventKind.TRACK_ADDED.value]
+    assert len(added) == 1
+    assert added[0].title == "Glue" and added[0].artist == "Bicep"
+    assert added[0].detail == "channel=sync"
+
+
+def test_record_event_roundtrip(db: Database) -> None:
+    from selecta.db import EventKind
+
+    db.record_event(EventKind.TRACK_FORGOTTEN, track_id=99, title="Gone", detail="/x.flac")
+    db.conn.commit()
+    events = db.events_since("1970")
+    assert len(events) == 1
+    ev = events[0]
+    assert ev.kind == "track_forgotten" and ev.track_id == 99 and ev.detail == "/x.flac"
+    assert db.events_since("9999") == []
 
 
 def test_migrations_registered_in_numeric_order() -> None:

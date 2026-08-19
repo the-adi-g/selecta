@@ -17,6 +17,8 @@ __all__ = [
     "Database",
     "QueueItem",
     "QueueStatus",
+    "Event",
+    "EventKind",
     "SourceChannel",
     "SyncRun",
     "Track",
@@ -55,11 +57,24 @@ _ACTIVE_QUEUE_STATUSES = (
 
 
 class SourceChannel(StrEnum):
-    """Where an ingestion request came from."""
+    """Where an ingestion request (or a track itself) came from."""
 
     SPOTIFY_POLL = "spotify_poll"
     TELEGRAM = "telegram"
     CLI = "cli"
+    SYNC = "sync"
+    IMPORT = "import"
+    TXT_POLL = "txt_poll"
+
+
+class EventKind(StrEnum):
+    """Library history events (see ``selecta history``)."""
+
+    TRACK_ADDED = "track_added"
+    TRACK_REPLACED = "track_replaced"
+    TRACK_FORGOTTEN = "track_forgotten"
+    MEMBERSHIP_ADDED = "membership_added"
+    MEMBERSHIP_REMOVED = "membership_removed"
 
 
 # --- Row dataclasses (typed views over query results) -------------------
@@ -77,6 +92,18 @@ class Track:
     status: str
     added_at: str
     isrc: str | None = None
+    channel: str = "sync"
+
+
+@dataclass(frozen=True)
+class Event:
+    id: int
+    at: str
+    kind: str
+    track_id: int | None
+    title: str | None
+    artist: str | None
+    detail: str | None
 
 
 @dataclass(frozen=True)
@@ -239,6 +266,28 @@ def _m0006_energy_scale(conn: sqlite3.Connection) -> None:
     )
 
 
+@_migration
+def _m0007_channel_and_events(conn: sqlite3.Connection) -> None:
+    # Track provenance (sync vs import) + an append-only history log. No FK on
+    # events.track_id: history must outlive the tracks it describes.
+    conn.executescript(
+        """
+        ALTER TABLE tracks ADD COLUMN channel TEXT NOT NULL DEFAULT 'sync';
+
+        CREATE TABLE events (
+            id       INTEGER PRIMARY KEY AUTOINCREMENT,
+            at       TEXT NOT NULL,
+            kind     TEXT NOT NULL,
+            track_id INTEGER,
+            title    TEXT,
+            artist   TEXT,
+            detail   TEXT
+        );
+        CREATE INDEX idx_events_at ON events(at);
+        """
+    )
+
+
 # --- Connection + migration ---------------------------------------------
 
 
@@ -327,19 +376,23 @@ class Database:
         format: str | None = None,
         status: TrackStatus | str = TrackStatus.DOWNLOADED,
         isrc: str | None = None,
+        channel: SourceChannel | str = SourceChannel.SYNC,
     ) -> int:
         """Insert a track or update its metadata, keyed by ``content_hash``.
 
         Idempotent: a second call with the same hash updates mutable metadata
-        but preserves the existing ``id``, ``added_at``, and — importantly —
-        ``status`` (so re-ingest never demotes an analyzed/tagged track).
+        but preserves the existing ``id``, ``added_at``, ``channel``, and —
+        importantly — ``status`` (so re-ingest never demotes an analyzed/tagged
+        track). A true insert records a ``track_added`` history event.
         """
         status_val = status.value if isinstance(status, TrackStatus) else status
+        channel_val = channel.value if isinstance(channel, SourceChannel) else channel
+        existing = self.get_track_by_hash(content_hash)
         cur = self.conn.execute(
             """
             INSERT INTO tracks (content_hash, filepath, title, artist, album, format, status,
-                                added_at, isrc)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                added_at, isrc, channel)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(content_hash) DO UPDATE SET
                 filepath = excluded.filepath,
                 title    = COALESCE(excluded.title, tracks.title),
@@ -349,11 +402,48 @@ class Database:
                 isrc     = COALESCE(excluded.isrc, tracks.isrc)
             RETURNING id
             """,
-            (content_hash, filepath, title, artist, album, format, status_val, _utcnow(), isrc),
+            (
+                content_hash, filepath, title, artist, album, format, status_val,
+                _utcnow(), isrc, channel_val,
+            ),
         )
         track_id = int(cur.fetchone()[0])
+        if existing is None:
+            self.record_event(
+                EventKind.TRACK_ADDED,
+                track_id=track_id,
+                title=title,
+                artist=artist,
+                detail=f"channel={channel_val}",
+            )
         self.conn.commit()
         return track_id
+
+    # -- events ------------------------------------------------------------ #
+
+    def record_event(
+        self,
+        kind: EventKind | str,
+        *,
+        track_id: int | None = None,
+        title: str | None = None,
+        artist: str | None = None,
+        detail: str | None = None,
+    ) -> int:
+        """Append a history event (see ``selecta history``). No implicit commit."""
+        kind_val = kind.value if isinstance(kind, EventKind) else kind
+        cur = self.conn.execute(
+            "INSERT INTO events (at, kind, track_id, title, artist, detail)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (_utcnow(), kind_val, track_id, title, artist, detail),
+        )
+        return int(cur.lastrowid or 0)
+
+    def events_since(self, since_iso: str) -> list[Event]:
+        rows = self.conn.execute(
+            "SELECT * FROM events WHERE at >= ? ORDER BY id", (since_iso,)
+        ).fetchall()
+        return [Event(**dict(row)) for row in rows]
 
     def get_track(self, track_id: int) -> Track | None:
         row = self.conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()

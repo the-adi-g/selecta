@@ -48,7 +48,7 @@ def test_analysis_doc_documents_energy_formula() -> None:
 
 def test_future_holds_removed_features() -> None:
     text = (ROOT / "FUTURE.md").read_text()
-    for needle in ("Telegram", "LLM", "rekordbox.xml"):
+    for needle in ("Telegram", "Mixed In Key", "M3U"):
         assert needle in text, needle
 
 
