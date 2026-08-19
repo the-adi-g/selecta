@@ -49,6 +49,7 @@ class TrackMeta:
     album: str | None = None
     format: str | None = None
     bitrate_kbps: int | None = None
+    isrc: str | None = None
 
 
 def read_metadata(path: Path) -> TrackMeta:
@@ -57,7 +58,7 @@ def read_metadata(path: Path) -> TrackMeta:
     mutagen is imported lazily so this module imports cleanly without it.
     """
     fmt = path.suffix.lstrip(".").lower() or None
-    artist = title = album = None
+    artist = title = album = isrc = None
     bitrate = None
     try:
         import mutagen
@@ -69,17 +70,45 @@ def read_metadata(path: Path) -> TrackMeta:
         artist = _first(audio.get("artist"))
         title = _first(audio.get("title"))
         album = _first(audio.get("album"))
+        isrc = _normalize_isrc(_first(audio.get("isrc")))
         info = getattr(audio, "info", None)
         rate = getattr(info, "bitrate", None)
         if isinstance(rate, int) and rate > 0:
             bitrate = rate // 1000
+    if audio is not None and isrc is None and fmt in ("m4a", "mp4"):
+        isrc = _read_mp4_isrc(path)
 
     if not artist or not title:
         parsed_artist, parsed_title = _parse_filename(path.stem)
         artist = artist or parsed_artist
         title = title or parsed_title
 
-    return TrackMeta(artist=artist, title=title, album=album, format=fmt, bitrate_kbps=bitrate)
+    return TrackMeta(
+        artist=artist, title=title, album=album, format=fmt, bitrate_kbps=bitrate, isrc=isrc
+    )
+
+
+def _normalize_isrc(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip().upper().replace("-", "")
+    return cleaned or None
+
+
+def _read_mp4_isrc(path: Path) -> str | None:
+    """MP4 files carry ISRC in a freeform iTunes atom, invisible to easy tags."""
+    try:
+        import mutagen
+
+        raw = mutagen.File(path)
+        values = raw.get("----:com.apple.iTunes:ISRC") if raw is not None else None
+    except Exception:
+        return None
+    if not values:
+        return None
+    first = values[0]
+    text = first.decode("utf-8", "ignore") if isinstance(first, bytes) else str(first)
+    return _normalize_isrc(text)
 
 
 def _first(value: object) -> str | None:
@@ -294,7 +323,8 @@ def ingest_tracks(
                 # row from the file's own tags so dedup and tagging can key on it.
                 meta = reader(ingested.path)
                 db.fill_track_meta(
-                    track.id, title=meta.title, artist=meta.artist, album=meta.album
+                    track.id, title=meta.title, artist=meta.artist, album=meta.album,
+                    isrc=meta.isrc,
                 )
             summary.ingested += 1
         else:
@@ -315,6 +345,7 @@ def _hinted_reader(
             album=track.album or meta.album,
             format=meta.format,
             bitrate_kbps=meta.bitrate_kbps,
+            isrc=track.isrc or meta.isrc,
         )
 
     return _read

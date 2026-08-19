@@ -189,6 +189,32 @@ def test_ingest_identical_content_is_idempotent(tmp_path: Path) -> None:
     assert not second.exists()  # duplicate source dropped
 
 
+def test_read_metadata_reads_isrc_from_flac(tmp_path: Path, make_clip) -> None:
+    import mutagen.flac
+
+    from selecta.library import read_metadata
+
+    clip = make_clip("tagged.flac", seconds=0.2)
+    # make_clip writes actual FLAC data when the name ends .flac (soundfile
+    # picks the container from the suffix), so mutagen can tag it.
+    audio = mutagen.flac.FLAC(clip)
+    audio["artist"] = "Bicep"
+    audio["title"] = "Glue"
+    audio["isrc"] = "gb-arl-93-00135"
+    audio.save()
+
+    meta = read_metadata(clip)
+    assert meta.artist == "Bicep" and meta.title == "Glue"
+    assert meta.isrc == "GBARL9300135"  # normalized: upper, dashes stripped
+
+
+def test_read_metadata_isrc_absent_is_none(tmp_path: Path, make_clip) -> None:
+    from selecta.library import read_metadata
+
+    clip = make_clip("plain.flac", seconds=0.2)
+    assert read_metadata(clip).isrc is None
+
+
 # --------------------------------------------------------------------------- #
 # Dedup
 # --------------------------------------------------------------------------- #
