@@ -27,7 +27,7 @@ Example: `SELECTA_SCHEDULE__INTERVAL_MINUTES=15` overrides the file's value.
 library:
   path: /data/library          # REQUIRED — root of the canonical library
   name_format: "{artist} - {title}"   # tokens: {artist}{title}{album}; "/" makes subdirs
-  transcode_wav_to_flac: true  # .wav has no tag container
+  transcode_to_flac: true      # .wav/.aiff can't hold tags reliably -> FLAC
   inbox_path: null             # optional watched folder: drop audio files there and
                                # every `run` imports them (keep it OUTSIDE library.path)
 

@@ -8,7 +8,9 @@ library:
   # Filename/layout template. Tokens: {artist} {title} {album}.
   name_format: "{artist} - {title}"
   # .wav has no tag container; transcode to FLAC on ingest so tags can be written.
-  transcode_wav_to_flac: true
+  # .wav has no tag container, and the .aiff DJ tools emit often carries a
+  # malformed one; both are re-encoded to FLAC (lossless) so tags can be written.
+  transcode_to_flac: true
 
 sync:
   # Preferred download format and acceptable fallbacks (prefer-lossless dedup uses these).

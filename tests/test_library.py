@@ -662,3 +662,66 @@ def test_relayout_ignores_files_outside_the_library(tmp_path: Path) -> None:
 
     assert relayout_tracks(db, settings).renamed == 0
     assert outside.exists()  # ingest owns the move into the library, not relayout
+
+
+@pytest.mark.parametrize("suffix", [".wav", ".aiff", ".aif"])
+def test_ingest_transcodes_every_tag_hostile_lossless_format(
+    tmp_path: Path, suffix: str
+) -> None:
+    """WAV has no tag container; the AIFF files DJ tools emit routinely carry a
+    malformed ID3 chunk no reader will parse. Both become FLAC."""
+    settings = _settings(tmp_path / "lib")
+    src = tmp_path / f"raw{suffix}"
+    src.write_bytes(b"RAW-PCM")
+    calls: list[tuple[Path, Path]] = []
+
+    def _transcoder(source: Path, dest: Path) -> None:
+        calls.append((source, dest))
+        dest.write_bytes(b"FLAC-BYTES")
+
+    result = ingest_path(
+        src,
+        settings=settings,
+        reader=lambda _p: TrackMeta(artist="Bicep", title="Glue", format="flac"),
+        transcoder=_transcoder,
+    )
+
+    assert result.transcoded is True
+    assert calls == [(src, src.with_suffix(".flac"))]
+    assert result.path == tmp_path / "lib" / "Bicep - Glue.flac"
+    assert not src.exists()  # the original container is consumed
+
+
+@pytest.mark.parametrize("suffix", [".mp3", ".m4a", ".flac"])
+def test_ingest_leaves_taggable_formats_alone(tmp_path: Path, suffix: str) -> None:
+    settings = _settings(tmp_path / "lib")
+    src = tmp_path / f"raw{suffix}"
+    src.write_bytes(b"AUDIO")
+
+    result = ingest_path(
+        src,
+        settings=settings,
+        reader=lambda _p: TrackMeta(artist="Bicep", title="Glue"),
+        transcoder=lambda _s, _d: pytest.fail("must not transcode a taggable format"),
+    )
+
+    assert result.transcoded is False
+    assert result.path.suffix == suffix
+
+
+def test_transcode_can_be_disabled(tmp_path: Path) -> None:
+    settings = Settings.model_validate(
+        {"library": {"path": str(tmp_path / "lib"), "transcode_to_flac": False}}
+    )
+    src = tmp_path / "raw.aiff"
+    src.write_bytes(b"RAW-PCM")
+
+    result = ingest_path(
+        src,
+        settings=settings,
+        reader=lambda _p: TrackMeta(artist="Bicep", title="Glue"),
+        transcoder=lambda _s, _d: pytest.fail("transcoding is disabled"),
+    )
+
+    assert result.transcoded is False
+    assert result.path.suffix == ".aiff"

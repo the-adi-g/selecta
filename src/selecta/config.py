@@ -11,7 +11,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from selecta import APP_NAME
@@ -61,7 +68,7 @@ ScheduleMode = Literal["manual", "timer"]
 class _Strict(BaseModel):
     """Base for config models: reject unknown keys so typos surface loudly."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
 class LibrarySettings(_Strict):
@@ -80,9 +87,15 @@ class LibrarySettings(_Strict):
         "{artist} - {title}",
         description="Filename/layout template; supports {artist} {title} {album}.",
     )
-    transcode_wav_to_flac: bool = Field(
+    transcode_to_flac: bool = Field(
         True,
-        description=".wav has no tag container; transcode to FLAC on ingest so tags can be set.",
+        # Read under its old name too: `extra="forbid"` would otherwise reject
+        # every settings.yaml written before AIFF joined WAV here.
+        validation_alias=AliasChoices("transcode_to_flac", "transcode_wav_to_flac"),
+        description=(
+            "Transcode tag-hostile lossless formats (.wav, .aiff) to FLAC on ingest, "
+            "so analysis can be written back into the file."
+        ),
     )
     inbox_path: Path | None = Field(
         None,

@@ -79,7 +79,9 @@ def run_wizard(
     io.say("1/3  Library — where your organized music collection will live.")
     library_path = io.ask("Library path", str(paths.data_dir / "library"))
     name_format = io.ask("Filename layout (tokens: {artist} {title} {album})", "{artist} - {title}")
-    transcode = io.confirm("Transcode WAV → FLAC on import? (WAV can't hold tags)", True)
+    transcode = io.confirm(
+        "Transcode WAV/AIFF → FLAC on import? (neither holds tags reliably)", True
+    )
 
     io.say("\n2/3  Analysis — what to compute for each track.")
     preferred_format = _ask_choice(
@@ -108,7 +110,7 @@ def run_wizard(
             "library": {
                 "path": library_path,
                 "name_format": name_format,
-                "transcode_wav_to_flac": transcode,
+                "transcode_to_flac": transcode,
             },
             "sync": {"preferred_format": preferred_format},
             "analysis": {"key_backend": key_backend},
@@ -178,7 +180,8 @@ library:
   path: {_yaml_scalar(str(s.library.path))}          # root of your organized library
   # name_format tokens: {{artist}} {{title}} {{album}}; a "/" makes subdirs
   name_format: {_yaml_scalar(s.library.name_format)}
-  transcode_wav_to_flac: {str(s.library.transcode_wav_to_flac).lower()}   # WAV has no tag container
+  # .wav has no tag container; the .aiff DJ tools emit often has a broken one
+  transcode_to_flac: {str(s.library.transcode_to_flac).lower()}
 
 sync:
   preferred_format: {_yaml_scalar(s.sync.preferred_format)}

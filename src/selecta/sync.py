@@ -60,6 +60,8 @@ _FLAG_MIN_BITRATE = "--min-bitrate"
 _FLAG_CONFIG = "--config"
 _FLAG_SONG = "--song"
 _FLAG_SKIP_MODE_OUTPUT = "--skip-mode-output-dir"
+_FLAG_SKIP_MUSIC_DIR = "--skip-music-dir"
+_FLAG_SKIP_MODE_MUSIC_DIR = "--skip-mode-music-dir"
 
 # sockseek skips already-downloaded tracks by consulting its own index file by
 # default. selecta writes a *separate* index per watchlist source (see
@@ -69,6 +71,16 @@ _FLAG_SKIP_MODE_OUTPUT = "--skip-mode-output-dir"
 # output dir's *tags* instead consults the real library (which, since downloads
 # land straight in it, is the output dir) and survives our renaming, which a
 # filename match would not.
+#
+# The output dir alone is not enough: sockseek's default name-format puts a
+# playlist's downloads in `<output-dir>/<playlist name>/`, and that is the
+# directory the output-dir skip check scans. Ingest flattens those files up to
+# the library root at the end of every run, so by the next run the scanned
+# folder is empty again and skip-existing is blind a second time — the same
+# wrong-scope bug as the index default, one level down. Naming the library via
+# --skip-music-dir scans it whatever the per-job subfolder happens to be. Its
+# own mode defaults to `name`, which our "{artist} - {title}" layout would not
+# reliably match, so it is set to tag as well.
 _SKIP_MODE_BY_TAG = "tag"
 
 # sockseek does NOT read credentials from the environment; it reads them from a
@@ -319,6 +331,10 @@ def render_invocation(
         _FLAG_MIN_BITRATE,
         str(min_bitrate),
         _FLAG_SKIP_MODE_OUTPUT,
+        _SKIP_MODE_BY_TAG,
+        _FLAG_SKIP_MUSIC_DIR,
+        str(settings.library.path),
+        _FLAG_SKIP_MODE_MUSIC_DIR,
         _SKIP_MODE_BY_TAG,
     ]
 

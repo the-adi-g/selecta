@@ -23,6 +23,7 @@ __all__ = [
     "Ingested",
     "IngestSummary",
     "LOSSLESS_FORMATS",
+    "TRANSCODE_TO_FLAC_SUFFIXES",
     "ReconcileResult",
     "TrackMeta",
     "Transcoder",
@@ -46,6 +47,14 @@ AUDIO_SUFFIXES = frozenset(
 
 # Formats that carry full audio resolution; ranked above any lossy encode.
 LOSSLESS_FORMATS = frozenset({"flac", "wav", "aiff", "aif", "alac"})
+
+# Lossless containers we re-encode to FLAC on ingest. WAV has no tag container
+# at all; AIFF nominally carries ID3 in a chunk, but the ones DJ tools emit are
+# routinely malformed (a zero-length "ID3 " chunk is enough to make every
+# reader refuse the file) and there is no way to tag what cannot be parsed.
+# FLAC is lossless, materially smaller, and universally readable — including by
+# rekordbox — so the conversion costs nothing but the original container.
+TRANSCODE_TO_FLAC_SUFFIXES = frozenset({".wav", ".aiff", ".aif"})
 
 # Characters illegal/awkward in a path segment (we sanitize tokens, not the
 # template, so an intentional "/" in name_format can still create subdirs).
@@ -260,7 +269,7 @@ def ingest_path(
     transcoded = False
     working_hash = known_hash
 
-    if src.suffix.lower() == ".wav" and settings.library.transcode_wav_to_flac:
+    if src.suffix.lower() in TRANSCODE_TO_FLAC_SUFFIXES and settings.library.transcode_to_flac:
         flac_path = src.with_suffix(".flac")
         transcoder(src, flac_path)
         src.unlink(missing_ok=True)

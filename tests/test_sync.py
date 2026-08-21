@@ -235,6 +235,23 @@ def test_render_invocation_skips_existing_by_tag(tmp_path: Path) -> None:
     assert inv.argv[where + 1] == "tag"
 
 
+def test_render_invocation_points_skip_check_at_the_whole_library(tmp_path: Path) -> None:
+    """The output dir is not enough: sockseek's name-format puts a playlist's
+    downloads in a subfolder, and ingest empties it again every run."""
+    inv = render_invocation(
+        binary=Path("/bin/sldl"),
+        entry=WatchlistEntry(source="spotify://playlist/x"),
+        settings=_settings(tmp_path),
+        secrets=Secrets(),
+        output_dir=tmp_path / "out",
+        index_path=tmp_path / "i.csv",
+    )
+    where = inv.argv.index("--skip-music-dir")
+    assert inv.argv[where + 1] == str(tmp_path / "lib")  # the library, not the job folder
+    mode = inv.argv.index("--skip-mode-music-dir")
+    assert inv.argv[mode + 1] == "tag"  # its default is `name`, which our layout defeats
+
+
 def test_render_invocation_extra_args_can_override_skip_mode(tmp_path: Path) -> None:
     # extra_args land last, so the user keeps the final word on our default.
     settings = Settings.model_validate({

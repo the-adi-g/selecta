@@ -40,7 +40,7 @@ for anything missing or misconfigured. Most issues below are also surfaced there
 
 **My `.wav` files have no tags after tagging**
 : WAV has no tag container. selecta transcodes WAV → FLAC on ingest by default
-  (`library.transcode_wav_to_flac: true`). If you disable it, analysis is stored
+  (`library.transcode_to_flac: true`). If you disable it, analysis is stored
   in the database but cannot be written into the file.
 
 **Re-running `run` seems to do nothing**
