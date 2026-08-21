@@ -268,3 +268,58 @@ def test_unwatch_unknown_source_exits_2(env: tuple[Path, Path, list[str]]) -> No
     result = runner.invoke(app, [*flags, "unwatch", "nope"])
     assert result.exit_code == 2
     assert "Unknown source" in result.output
+
+
+def test_ingest_command_organises_downloaded_tracks(tmp_path: Path) -> None:
+    """Resume after a download phase without touching the network.
+
+    `ingest_tracks` was only reachable through a sync, so a run stopped
+    mid-download left registered files stranded in the downloader's
+    per-playlist folders with no way to lay them out.
+    """
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    library = tmp_path / "lib"
+    (config_dir / "settings.yaml").write_text(
+        f"library:\n  path: {library}\n", encoding="utf-8"
+    )
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+
+    stray = library / "Some Playlist" / "01 - raw.flac"
+    stray.parent.mkdir(parents=True)
+    stray.write_bytes(b"AUDIO")
+
+    from selecta.db import Database
+    from selecta.hashing import hash_file
+
+    with Database.open(data_dir / "pipeline.db") as db:
+        db.upsert_track(
+            content_hash=hash_file(stray),
+            filepath=str(stray),
+            artist="Bicep",
+            title="Glue",
+            format="flac",
+        )
+
+    result = runner.invoke(
+        app, ["--config", str(config_dir), "--data", str(data_dir), "ingest"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (library / "Bicep - Glue.flac").exists()
+    assert not stray.exists()
+    assert not stray.parent.exists()  # emptied playlist folder cleaned up
+
+
+def test_ingest_command_with_nothing_to_do(tmp_path: Path) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "settings.yaml").write_text(
+        f"library:\n  path: {tmp_path / 'lib'}\n", encoding="utf-8"
+    )
+    result = runner.invoke(
+        app, ["--config", str(config_dir), "--data", str(tmp_path / "data"), "ingest"]
+    )
+    assert result.exit_code == 0
+    assert "0" in result.output

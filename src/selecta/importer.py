@@ -35,7 +35,9 @@ __all__ = [
 ]
 
 # Files still being written by a browser/finder copy.
-PARTIAL_SUFFIXES = frozenset({".part", ".crdownload", ".tmp", ".download"})
+PARTIAL_SUFFIXES = frozenset(
+    {".part", ".crdownload", ".tmp", ".download", ".incomplete"}
+)
 
 # Filesystem detritus that never counts as a directory being "in use".
 _DISPOSABLE_RESIDUE = frozenset({".DS_Store", "Thumbs.db"})

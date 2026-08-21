@@ -556,6 +556,32 @@ def sync(ctx: typer.Context) -> None:
 
 
 @app.command()
+def ingest(ctx: typer.Context) -> None:
+    """Organize already-downloaded tracks into the library, without syncing.
+
+    The download phase registers files where the downloader wrote them — one
+    folder per playlist. Laying them out (WAV/AIFF to FLAC, renamed per
+    name_format, empty folders removed) is normally the tail of `sync`, so a
+    run stopped mid-download leaves them stranded. This is that tail on its
+    own: no network, no Spotify, resumable and idempotent.
+    """
+    from selecta.importer import prune_empty_dirs
+    from selecta.library import ingest_tracks
+
+    app_ctx = _ctx(ctx)
+    settings = _settings(app_ctx)
+    with _exclusive(app_ctx), _open_db(app_ctx) as db:
+        summary = ingest_tracks(db, settings)
+    prune_empty_dirs(settings.library.path)
+    console.print(
+        f"Ingested {summary.ingested} track(s), {summary.deduped} already present, "
+        f"{summary.failed} failed."
+    )
+    for track_id, message in summary.failures:
+        console.print(f"  [red]•[/red] track {track_id}: {message}")
+
+
+@app.command()
 def dedup(ctx: typer.Context) -> None:
     """Collapse duplicate tracks, keeping the preferred (lossless) copy."""
     app_ctx = _ctx(ctx)

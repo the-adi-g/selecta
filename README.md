@@ -165,6 +165,7 @@ selecta run         # sync → dedup → analyze → tag
 | `scan` | Adopt audio already sitting in the library that selecta doesn't know about, re-lay every file out under the current `name_format` (flattening stale subfolders), then dedup/analyze/tag. |
 | `spotify-auth` | One-time browser login; saves a refresh token with the scopes Liked Songs / Top Tracks need. |
 | `sync` | Download missing tracks via sockseek; upsert tracks + playlist membership. |
+| `ingest` | Organize already-downloaded tracks into the library (WAV/AIFF→FLAC, rename, prune empty folders) without syncing — how you resume after stopping a run mid-download. |
 | `dedup` | Collapse duplicates (content hash + ISRC + normalized artist/title; prefer lossless). |
 | `analyze` | Compute BPM/key/Camelot/energy/genre/mood for new tracks; cache in SQLite. |
 | `tag` | Write analysis into file tags (the fields rekordbox reads). |
@@ -174,6 +175,8 @@ selecta run         # sync → dedup → analyze → tag
 | `unwatch <source\|name>` | Stop watching a source (e.g. a playlist you deleted on Spotify) and mark its tracks removed-from-playlist; follow with `prune` to delete the files. |
 | `prune` | Opt-in: delete local files for tracks removed from their Spotify feeds (asks first; `--yes` skips; never touches manual imports or tracks still in another playlist). |
 | `run` | Chain `sync → poll → drain → inbox import → scan → dedup → analyze → tag` (what the scheduler calls). |
+
+Stopped a `run` mid-download? `ingest → dedup → analyze → tag` picks up from there without re-syncing.
 
 Global flags: `--config <dir>`, `--data <dir>`, `--verbose`, `--log-file`.
 
