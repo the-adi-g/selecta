@@ -52,6 +52,8 @@ selecta = "selecta.cli:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/selecta"]
+# The web UI is one static file; without this it is left out of the wheel.
+artifacts = ["src/selecta/web/static/*.html"]
 
 [tool.ruff]
 line-length = 100

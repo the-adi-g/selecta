@@ -1,0 +1,248 @@
+"""HTTP layer: routing, auth, and payload shapes."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from selecta.config import AppPaths
+from selecta.db import Database
+from selecta.web.server import WebApp, build_status
+
+TOKEN = "test-token"
+
+
+def _app(tmp_path: Path) -> WebApp:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / "settings.yaml").write_text(
+        f"library:\n  path: {tmp_path / 'lib'}\n", encoding="utf-8"
+    )
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+    paths = AppPaths(config_dir=config_dir, data_dir=tmp_path / "data")
+    return WebApp(paths=paths, token=TOKEN)
+
+
+def _get(app: WebApp, path: str, **headers: str) -> tuple[int, object]:
+    status, _hdrs, body = app.handle("GET", path, {"Host": "127.0.0.1:8765", **headers}, b"")
+    return status, (json.loads(body) if body else None)
+
+
+def test_status_reports_counts(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    db.upsert_track(content_hash="h1", filepath="/a.flac", artist="Bicep", title="Glue")
+    payload = build_status(db)
+    assert payload["tracks"]["downloaded"] == 1
+    assert "queue" in payload and "last_sync" in payload
+
+
+def test_index_is_served(tmp_path: Path) -> None:
+    status, _hdrs, body = _app(tmp_path).handle("GET", "/", {"Host": "127.0.0.1:8765"}, b"")
+    assert status == 200
+    assert b"<!doctype html" in body.lower()
+
+
+def test_status_endpoint_round_trips(tmp_path: Path) -> None:
+    status, payload = _get(_app(tmp_path), "/api/status")
+    assert status == 200
+    assert isinstance(payload, dict) and "tracks" in payload
+
+
+def test_unknown_path_is_json_404(tmp_path: Path) -> None:
+    status, payload = _get(_app(tmp_path), "/api/nope")
+    assert status == 404
+    assert isinstance(payload, dict) and "error" in payload
+
+
+def test_foreign_origin_is_rejected(tmp_path: Path) -> None:
+    status, payload = _get(_app(tmp_path), "/api/status", Origin="http://evil.example")
+    assert status == 403
+    assert isinstance(payload, dict) and "error" in payload
+
+
+def test_our_own_origin_is_accepted(tmp_path: Path) -> None:
+    status, _payload = _get(_app(tmp_path), "/api/status", Origin="http://127.0.0.1:8765")
+    assert status == 200
+
+
+def test_write_without_a_token_is_rejected(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    status, _hdrs, _body = app.handle(
+        "POST", "/api/jobs/scan", {"Host": "127.0.0.1:8765"}, b"{}"
+    )
+    assert status == 403
+
+
+def test_write_with_a_wrong_token_is_rejected(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    status, _hdrs, _body = app.handle(
+        "POST",
+        "/api/jobs/scan",
+        {"Host": "127.0.0.1:8765", "Authorization": "Bearer guessed"},
+        b"{}",
+    )
+    assert status == 403
+
+
+def test_watchlist_is_listed(tmp_path: Path) -> None:
+    status, payload = _get(_app(tmp_path), "/api/watchlist")
+    assert status == 200
+    assert isinstance(payload, dict) and payload["sources"] == []
+
+
+def test_queue_is_listed(tmp_path: Path) -> None:
+    status, payload = _get(_app(tmp_path), "/api/queue")
+    assert status == 200
+    assert isinstance(payload, dict) and payload["pending"] == []
+
+
+def test_sse_replays_state_then_backlog(tmp_path: Path) -> None:
+    import threading
+
+    from selecta.web.runner import JobRunner
+    from selecta.web.server import sse_frames
+
+    app = _app(tmp_path)
+    app.runner = JobRunner(app.paths, lambda _step: None)
+    app.runner.logs.append("hello from the pipeline")
+    stop = threading.Event()
+    frames = sse_frames(app, stop)
+    assert next(frames).startswith(b"event: state")      # current job state first
+    assert b"hello from the pipeline" in next(frames)    # then the buffered backlog
+    stop.set()
+    frames.close()
+
+
+def test_sse_without_a_runner_yields_only_state(tmp_path: Path) -> None:
+    import threading
+
+    from selecta.web.server import sse_frames
+
+    stop = threading.Event()
+    frames = list(sse_frames(_app(tmp_path), stop))
+    assert len(frames) == 1 and b'"idle"' in frames[0]
+
+
+SPOTIFY = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"
+
+
+def _with_runner(tmp_path: Path) -> WebApp:
+    from selecta.web.runner import JobRunner
+
+    app = _app(tmp_path)
+    app.runner = JobRunner(app.paths, lambda _step: None)
+    return app
+
+
+def _post(app: WebApp, path: str, payload: dict, token: str = TOKEN) -> tuple[int, object]:
+    status, _h, body = app.handle(
+        "POST",
+        path,
+        {"Host": "127.0.0.1:8765", "Authorization": f"Bearer {token}"},
+        json.dumps(payload).encode(),
+    )
+    return status, (json.loads(body) if body else None)
+
+
+def test_starting_a_job_returns_accepted(tmp_path: Path) -> None:
+    app = _with_runner(tmp_path)
+    status, payload = _post(app, "/api/jobs/scan", {})
+    assert status == 202
+    assert isinstance(payload, dict) and payload["step"] == "scan"
+    app.runner.wait(timeout=5)
+
+
+def test_starting_an_unknown_step_is_400(tmp_path: Path) -> None:
+    status, _payload = _post(_with_runner(tmp_path), "/api/jobs/obliterate", {})
+    assert status == 400
+
+
+def test_starting_a_job_while_locked_is_409(tmp_path: Path) -> None:
+    from selecta.locking import pipeline_lock
+
+    app = _with_runner(tmp_path)
+    with pipeline_lock(app.paths):
+        status, payload = _post(app, "/api/jobs/scan", {})
+    assert status == 409
+    assert isinstance(payload, dict) and "already in progress" in payload["error"]
+
+
+def test_adding_a_watchlist_source(tmp_path: Path) -> None:
+    status, payload = _post(_app(tmp_path), "/api/watchlist", {"source": SPOTIFY, "name": "B"})
+    assert status == 201
+    assert isinstance(payload, dict) and payload["total"] == 1
+
+
+def test_adding_a_bad_source_is_400(tmp_path: Path) -> None:
+    status, payload = _post(_app(tmp_path), "/api/watchlist", {"source": "bicep - glue"})
+    assert status == 400
+    assert isinstance(payload, dict) and "error" in payload
+
+
+def test_malformed_json_body_is_400(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    status, _h, _b = app.handle(
+        "POST",
+        "/api/watchlist",
+        {"Host": "127.0.0.1:8765", "Authorization": f"Bearer {TOKEN}"},
+        b"{not json",
+    )
+    assert status == 400
+
+
+def test_unwatching_a_source(tmp_path: Path) -> None:
+    from urllib.parse import quote
+
+    app = _app(tmp_path)
+    _post(app, "/api/watchlist", {"source": SPOTIFY, "name": "Bangers"})
+    status, _h, body = app.handle(
+        "DELETE",
+        f"/api/watchlist/{quote(SPOTIFY, safe='')}",
+        {"Host": "127.0.0.1:8765", "Authorization": f"Bearer {TOKEN}"},
+        b"",
+    )
+    assert status == 200
+    assert json.loads(body)["source"] == SPOTIFY
+
+
+def test_enqueueing_a_track(tmp_path: Path) -> None:
+    status, payload = _post(_app(tmp_path), "/api/queue", {"source": "Bicep - Glue"})
+    assert status == 201
+    assert isinstance(payload, dict) and payload["outcome"] in {"queued", "duplicate"}
+
+
+def test_enqueueing_nothing_is_400(tmp_path: Path) -> None:
+    status, _payload = _post(_app(tmp_path), "/api/queue", {"source": "   "})
+    assert status == 400
+
+
+def test_server_answers_over_loopback(tmp_path: Path) -> None:
+    """Loopback to a server this test started is not external network."""
+    import http.client
+    import threading
+
+    from selecta.web.server import make_server, new_token
+
+    app = _app(tmp_path)
+    app.token = new_token()
+    server = make_server(app, "127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+        conn.request("GET", "/api/status")
+        response = conn.getresponse()
+        assert response.status == 200
+        assert "tracks" in json.loads(response.read())
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_serve_command_is_registered() -> None:
+    from typer.testing import CliRunner
+
+    from selecta.cli import app as cli_app
+
+    result = CliRunner().invoke(cli_app, ["serve", "--help"])
+    assert result.exit_code == 0
+    assert "127.0.0.1" in result.output

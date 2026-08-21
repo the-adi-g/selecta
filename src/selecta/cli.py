@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cache
 from logging.handlers import RotatingFileHandler
@@ -19,16 +21,14 @@ from selecta.config import (
     AppPaths,
     ConfigError,
     Settings,
-    WatchlistEntry,
-    add_watchlist_entry,
     load_secrets,
     load_settings,
     load_watchlist,
-    remove_watchlist_entry,
     resolve_paths,
 )
 from selecta.db import Database, QueueStatus, SourceChannel, TrackStatus
 from selecta.importer import ImportSummary
+from selecta.locking import AlreadyRunning, pipeline_lock
 from selecta.pipeline import (
     AnalyzeStep,
     DedupStep,
@@ -137,6 +137,17 @@ def _settings(app_ctx: AppContext) -> Settings:
 
 def _open_db(app_ctx: AppContext) -> Database:
     return Database.open(app_ctx.paths.db_path)
+
+
+@contextmanager
+def _exclusive(app_ctx: AppContext) -> Iterator[None]:
+    """Refuse to start when another run — CLI or browser — already holds the lock."""
+    try:
+        with pipeline_lock(app_ctx.paths):
+            yield
+    except AlreadyRunning as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from None
 
 
 # --- Commands -----------------------------------------------------------
@@ -363,27 +374,21 @@ def add(
     """Watch a source: it is re-polled and downloaded on every run."""
     from rich.panel import Panel
 
-    from selecta.feeds import canonical_source, is_feed_source
+    from selecta.sources import SourceError, add_source
 
     app_ctx = _ctx(ctx)
-    if not is_feed_source(source):
-        console.print(
-            f"[red]Not a watchable source.[/red] The watchlist holds Spotify playlist URLs\n"
-            f"and local .txt lists (one 'Artist - Title' per line) that are re-polled every\n"
-            f"run. For a single track or an 'artist - title' search, use:\n"
-            f"  [bold]{APP_NAME} enqueue \"{source}\"[/bold]"
-        )
-        raise typer.Exit(code=2)
-    resolved = canonical_source(source)
-    if resolved.endswith(".txt") and not Path(resolved).is_file():
-        console.print(f"[red]Local list not found:[/red] {resolved}")
-        raise typer.Exit(code=2)
-    entry = WatchlistEntry(source=resolved, name=name)
-    watchlist = add_watchlist_entry(app_ctx.paths.config_dir, entry)
+    try:
+        added = add_source(app_ctx.paths.config_dir, source, name=name)
+    except SourceError as exc:
+        # The domain layer says what is wrong; naming the command that *would*
+        # work is front-end-specific, so the hint is added here.
+        console.print(f"[red]{exc}[/red]")
+        console.print(f'  Try: [bold]{APP_NAME} enqueue "{source}"[/bold]')
+        raise typer.Exit(code=2) from None
     console.print(
         Panel.fit(
-            f"[green]Added[/green] {resolved}\n"
-            f"Watching {len(watchlist.entries)} source(s).\n\n"
+            f"[green]Added[/green] {added.source}\n"
+            f"Watching {added.total} source(s).\n\n"
             f"Next: [bold]{APP_NAME} run[/bold] to download, analyze, and tag.",
             title=f"{APP_NAME} add",
         )
@@ -404,48 +409,25 @@ def unwatch(
     deleted upstream is an explicit act: unwatch it, then run ``prune`` if you
     also want the local files gone.
     """
-    from selecta.feeds import canonical_source
+    from selecta.sources import SourceError, unwatch_source
 
     app_ctx = _ctx(ctx)
-    resolved = canonical_source(source)
-    watchlist = load_watchlist(app_ctx.paths.config_dir)
-    entry = next(
-        (
-            e
-            for e in watchlist.entries
-            if e.source == resolved
-            or (e.name or "").strip().lower() == source.strip().lower()
-        ),
-        None,
-    )
-    if entry is not None:
-        watchlist, _removed = remove_watchlist_entry(app_ctx.paths.config_dir, entry.source)
-        console.print(f"[green]Unwatched[/green] {entry.source} "
-                      f"({len(watchlist.entries)} source(s) left).")
-
     with _open_db(app_ctx) as db:
-        found = db.find_playlist(entry.source if entry is not None else resolved)
-        if found is None and entry is None:
-            console.print(
-                f"[red]Unknown source:[/red] {source!r} matches nothing in the watchlist "
-                "or the database. Watched sources:"
-            )
-            for e in watchlist.entries:
-                console.print(f"  • {e.source}" + (f"  ({e.name})" if e.name else ""))
-            raise typer.Exit(code=2)
-        if found is None:
-            console.print("Never polled — no playlist memberships to mark.")
-            return
-        playlist_id, display = found
-        marked = 0
-        for track in db.tracks_in_playlist(playlist_id):
-            db.mark_membership_removed(playlist_id, track.id)
-            marked += 1
-        console.print(
-            f"Marked {marked} track(s) as removed from '{display.strip()}'. "
-            f"They stay on disk — run [bold]{APP_NAME} prune[/bold] to delete the ones "
-            "no other playlist still uses."
-        )
+        try:
+            result = unwatch_source(db, app_ctx.paths.config_dir, source)
+        except SourceError as exc:
+            console.print(f"[red]Unknown source:[/red] {exc}")
+            raise typer.Exit(code=2) from None
+    if result.removed_from_watchlist:
+        console.print(f"[green]Unwatched[/green] {result.source}.")
+    if result.display is None:
+        console.print("Never polled — no playlist memberships to mark.")
+        return
+    console.print(
+        f"Marked {result.marked} track(s) as removed from '{result.display.strip()}'. "
+        f"They stay on disk — run [bold]{APP_NAME} prune[/bold] to delete the ones "
+        "no other playlist still uses."
+    )
 
 
 @app.command()
@@ -569,7 +551,7 @@ def sync(ctx: typer.Context) -> None:
     """Download missing tracks for each watched playlist via sockseek."""
     app_ctx = _ctx(ctx)
     pipeline_ctx = _context(app_ctx, _settings(app_ctx))
-    with _open_db(app_ctx) as db:
+    with _exclusive(app_ctx), _open_db(app_ctx) as db:
         _render_sync(sync_step(db, pipeline_ctx), pipeline_ctx)
 
 
@@ -577,7 +559,7 @@ def sync(ctx: typer.Context) -> None:
 def dedup(ctx: typer.Context) -> None:
     """Collapse duplicate tracks, keeping the preferred (lossless) copy."""
     app_ctx = _ctx(ctx)
-    with _open_db(app_ctx) as db:
+    with _exclusive(app_ctx), _open_db(app_ctx) as db:
         _render_dedup(dedup_step(db))
 
 
@@ -586,7 +568,7 @@ def analyze(ctx: typer.Context) -> None:
     """Analyze downloaded tracks (BPM, key/Camelot, energy, genre, mood)."""
     app_ctx = _ctx(ctx)
     pipeline_ctx = _context(app_ctx, _settings(app_ctx))
-    with _open_db(app_ctx) as db:
+    with _exclusive(app_ctx), _open_db(app_ctx) as db:
         _render_analyze(analyze_step(db, pipeline_ctx))
 
 
@@ -602,8 +584,67 @@ def tag(
     """Write analysis into file tags (rekordbox-readable fields)."""
     app_ctx = _ctx(ctx)
     pipeline_ctx = _context(app_ctx, _settings(app_ctx))
-    with _open_db(app_ctx) as db:
+    with _exclusive(app_ctx), _open_db(app_ctx) as db:
         _render_tag(tag_step(db, pipeline_ctx, refresh=refresh))
+
+
+@app.command()
+def serve(
+    ctx: typer.Context,
+    port: Annotated[int, typer.Option(help="Port to listen on.")] = 8765,
+    open_browser: Annotated[
+        bool, typer.Option("--open/--no-open", help="Open a browser window.")
+    ] = False,
+) -> None:
+    """Serve the browser UI on 127.0.0.1.
+
+    Reads the same settings and database as the CLI, and shares the pipeline
+    lock, so the two are interchangeable rather than parallel.
+
+    Binds loopback only, and endpoints that change state require the token in
+    the printed URL — otherwise any page open in another tab could drive your
+    pipeline without you seeing it.
+    """
+    import webbrowser
+
+    from selecta.web.runner import JobRunner
+    from selecta.web.server import WebApp, make_server, new_token
+
+    app_ctx = _ctx(ctx)
+    settings = _settings(app_ctx)
+
+    def _dispatch(step: str) -> None:
+        """Run one step, or the whole chain. Mirrors `run` exactly."""
+        pipeline_ctx = _context(app_ctx, settings)
+        with _open_db(app_ctx) as db:
+            if step in {"run", "sync"}:
+                sync_step(db, pipeline_ctx)
+            if step == "run":
+                poll_and_drain_step(db, pipeline_ctx)
+                inbox_step(db, pipeline_ctx)
+            if step in {"run", "scan"}:
+                scan_step(db, pipeline_ctx)
+            if step in {"run", "dedup"}:
+                dedup_step(db)
+            if step in {"run", "analyze"}:
+                analyze_step(db, pipeline_ctx)
+            if step in {"run", "tag"}:
+                tag_step(db, pipeline_ctx)
+
+    web_app = WebApp(paths=app_ctx.paths, token=new_token())
+    web_app.runner = JobRunner(app_ctx.paths, _dispatch)
+    server = make_server(web_app, "127.0.0.1", port)
+    url = f"http://127.0.0.1:{port}/?token={web_app.token}"
+    console.print(f"[green]{APP_NAME} web[/green] -> {url}")
+    console.print("[dim]Ctrl-C to stop.[/dim]")
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        console.print("\nStopped.")
+    finally:
+        server.server_close()
 
 
 @app.command()
@@ -718,7 +759,7 @@ def import_cmd(
         console.print(f"[red]Not found:[/red] {', '.join(str(p) for p in missing)}")
         raise typer.Exit(code=2)
 
-    with _open_db(app_ctx) as db:
+    with _exclusive(app_ctx), _open_db(app_ctx) as db:
         summary = import_paths(db, settings, paths, playlist_name=playlist)
         console.print(
             f"Imported {summary.imported} track(s), {summary.duplicates} already in the "
@@ -745,7 +786,7 @@ def scan(ctx: typer.Context) -> None:
     """
     app_ctx = _ctx(ctx)
     settings = _settings(app_ctx)
-    with _open_db(app_ctx) as db:
+    with _exclusive(app_ctx), _open_db(app_ctx) as db:
         summary = scan_step(db, _context(app_ctx, settings))
         if summary is None:
             console.print(f"[yellow]Library not found:[/yellow] {settings.library.path}")
@@ -791,7 +832,7 @@ def prune(
         feed = resolve_feed(source)
         return feed is not None and feed.kind in spotify_kinds
 
-    with _open_db(app_ctx) as db:
+    with _exclusive(app_ctx), _open_db(app_ctx) as db:
         candidates = [
             track
             for track, sources in db.removed_only_tracks()
@@ -881,7 +922,7 @@ def run_all(ctx: typer.Context) -> None:
     pipeline_ctx = _context(app_ctx, _settings(app_ctx))
     # Rendered step by step rather than at the end: a full run can take an hour,
     # and the operator should see each stage land as it happens.
-    with _open_db(app_ctx) as db:
+    with _exclusive(app_ctx), _open_db(app_ctx) as db:
         _render_sync(sync_step(db, pipeline_ctx), pipeline_ctx)
         _render_poll_drain(poll_and_drain_step(db, pipeline_ctx))
         _render_inbox(inbox_step(db, pipeline_ctx))
