@@ -131,6 +131,11 @@ column, in the correct container per format:
 
 ### Import workflow
 
+rekordbox has **no watch-folder or auto-import feature** — Pioneer has
+declined the request repeatedly, since background analysis would compete with
+playback. So the library is deliberately *one flat folder*: you re-drag it and
+hit Reload Tags, and there are no subfolders to chase.
+
 1. Get the tagged library folder onto the rekordbox machine (shared folder,
    Syncthing, or an external SSD — your choice; selecta doesn't sync it).
 2. In rekordbox, **import the folder** (drag it into Collection).
