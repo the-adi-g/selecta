@@ -96,3 +96,24 @@ SPOTIFY_REFRESH_TOKEN=  # from the one-time browser login (see README "Before yo
 
 Never put secrets in YAML, never pass them as CLI flags (shell history), never
 commit `.env`. The `init` wizard writes it `0600`.
+
+
+## Web UI
+
+`selecta serve` starts a local server on `127.0.0.1:8765` (`--port` to change,
+`--open` to launch a browser). It reads the same `settings.yaml` and
+`pipeline.db` as the CLI, so the two are interchangeable — anything started in
+the browser is visible to `selecta status` in a terminal, and the reverse.
+
+Only one pipeline run happens at a time, across both front-ends. Whichever asks
+second is refused with `a run is already in progress (pid N)` rather than
+racing: two concurrent runs would mean two downloaders writing into one library
+and two writers on one SQLite file. Read-only commands (`status`, `history`) and
+watchlist edits are never blocked.
+
+The printed URL carries a per-session token. Endpoints that change state require
+it, because binding loopback alone would let any page open in the same browser
+drive your pipeline unseen. The token lives in memory only — it is never written
+to disk or to the log. Cross-origin requests are refused outright.
+
+The browser cannot edit `settings.yaml`; config stays file-first.

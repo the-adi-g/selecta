@@ -589,6 +589,65 @@ def tag(
 
 
 @app.command()
+def serve(
+    ctx: typer.Context,
+    port: Annotated[int, typer.Option(help="Port to listen on.")] = 8765,
+    open_browser: Annotated[
+        bool, typer.Option("--open/--no-open", help="Open a browser window.")
+    ] = False,
+) -> None:
+    """Serve the browser UI on 127.0.0.1.
+
+    Reads the same settings and database as the CLI, and shares the pipeline
+    lock, so the two are interchangeable rather than parallel.
+
+    Binds loopback only, and endpoints that change state require the token in
+    the printed URL — otherwise any page open in another tab could drive your
+    pipeline without you seeing it.
+    """
+    import webbrowser
+
+    from selecta.web.runner import JobRunner
+    from selecta.web.server import WebApp, make_server, new_token
+
+    app_ctx = _ctx(ctx)
+    settings = _settings(app_ctx)
+
+    def _dispatch(step: str) -> None:
+        """Run one step, or the whole chain. Mirrors `run` exactly."""
+        pipeline_ctx = _context(app_ctx, settings)
+        with _open_db(app_ctx) as db:
+            if step in {"run", "sync"}:
+                sync_step(db, pipeline_ctx)
+            if step == "run":
+                poll_and_drain_step(db, pipeline_ctx)
+                inbox_step(db, pipeline_ctx)
+            if step in {"run", "scan"}:
+                scan_step(db, pipeline_ctx)
+            if step in {"run", "dedup"}:
+                dedup_step(db)
+            if step in {"run", "analyze"}:
+                analyze_step(db, pipeline_ctx)
+            if step in {"run", "tag"}:
+                tag_step(db, pipeline_ctx)
+
+    web_app = WebApp(paths=app_ctx.paths, token=new_token())
+    web_app.runner = JobRunner(app_ctx.paths, _dispatch)
+    server = make_server(web_app, "127.0.0.1", port)
+    url = f"http://127.0.0.1:{port}/?token={web_app.token}"
+    console.print(f"[green]{APP_NAME} web[/green] -> {url}")
+    console.print("[dim]Ctrl-C to stop.[/dim]")
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        console.print("\nStopped.")
+    finally:
+        server.server_close()
+
+
+@app.command()
 def status(ctx: typer.Context) -> None:
     """Show pipeline state: counts by status, last sync, backlog."""
     app_ctx = _ctx(ctx)

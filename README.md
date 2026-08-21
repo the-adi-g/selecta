@@ -169,6 +169,7 @@ selecta run         # sync → dedup → analyze → tag
 | `analyze` | Compute BPM/key/Camelot/energy/genre/mood for new tracks; cache in SQLite. |
 | `tag` | Write analysis into file tags (the fields rekordbox reads). |
 | `status` | Counts by status, last sync, backlog, queue. |
+| `serve` | Browser UI on `127.0.0.1:8765` — status, a button per pipeline step, live log, watchlist/queue editing. Prints a URL carrying a token that mutating endpoints require. `--open` launches a browser. |
 | `history` | What changed: adds, removals, better-copy replacements, playlist changes (`--since 7d`). |
 | `unwatch <source\|name>` | Stop watching a source (e.g. a playlist you deleted on Spotify) and mark its tracks removed-from-playlist; follow with `prune` to delete the files. |
 | `prune` | Opt-in: delete local files for tracks removed from their Spotify feeds (asks first; `--yes` skips; never touches manual imports or tracks still in another playlist). |

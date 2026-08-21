@@ -214,3 +214,35 @@ def test_enqueueing_a_track(tmp_path: Path) -> None:
 def test_enqueueing_nothing_is_400(tmp_path: Path) -> None:
     status, _payload = _post(_app(tmp_path), "/api/queue", {"source": "   "})
     assert status == 400
+
+
+def test_server_answers_over_loopback(tmp_path: Path) -> None:
+    """Loopback to a server this test started is not external network."""
+    import http.client
+    import threading
+
+    from selecta.web.server import make_server, new_token
+
+    app = _app(tmp_path)
+    app.token = new_token()
+    server = make_server(app, "127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+        conn.request("GET", "/api/status")
+        response = conn.getresponse()
+        assert response.status == 200
+        assert "tracks" in json.loads(response.read())
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_serve_command_is_registered() -> None:
+    from typer.testing import CliRunner
+
+    from selecta.cli import app as cli_app
+
+    result = CliRunner().invoke(cli_app, ["serve", "--help"])
+    assert result.exit_code == 0
+    assert "127.0.0.1" in result.output
