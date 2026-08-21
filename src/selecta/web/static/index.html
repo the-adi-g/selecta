@@ -1,4 +1,160 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>selecta</title>
-<p>placeholder
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font: 14px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
+    margin: 0 auto; padding: 1.5rem; max-width: 62rem;
+  }
+  h1 { font-size: 1.05rem; margin: 0 0 1.2rem; font-weight: 600; }
+  h1 span { font-weight: 400; }
+  section { margin-bottom: 1.4rem; }
+  button {
+    font: inherit; padding: .35rem .75rem; margin: 0 .3rem .3rem 0;
+    cursor: pointer; border: 1px solid currentColor; border-radius: 3px;
+    background: transparent; color: inherit;
+  }
+  button[disabled] { opacity: .4; cursor: not-allowed; }
+  button.small { padding: .1rem .45rem; font-size: .85em; }
+  table { border-collapse: collapse; }
+  td { padding: .08rem 1.1rem .08rem 0; }
+  td.n { text-align: right; font-variant-numeric: tabular-nums; }
+  #log {
+    background: #111; color: #dcdcdc; padding: .8rem; height: 21rem;
+    overflow-y: auto; white-space: pre-wrap; word-break: break-word; margin: 0;
+    border-radius: 3px; font-size: .9em;
+  }
+  .row { display: flex; gap: .4rem; margin-bottom: .45rem; max-width: 44rem; }
+  .row input { flex: 1; font: inherit; padding: .35rem .5rem; }
+  .muted { opacity: .55; }
+  .err { color: #d23; }
+</style>
+
+<h1>selecta &nbsp;<span id="state" class="muted">connecting…</span></h1>
+
+<section id="actions"></section>
+
+<section><table id="status"></table></section>
+
+<section>
+  <div class="row">
+    <input id="src" placeholder="Spotify playlist URL, or a local .txt list to watch">
+    <button onclick="addSource()">watch</button>
+  </div>
+  <div class="row">
+    <input id="q" placeholder="artist - title, or a Spotify track URL to queue">
+    <button onclick="enqueue()">queue</button>
+  </div>
+  <table id="sources"></table>
+</section>
+
+<pre id="log"></pre>
+
+<script>
+const TOKEN = new URLSearchParams(location.search).get("token") || "";
+const STEPS = ["run", "sync", "scan", "analyze", "tag", "dedup"];
+
+const api = (path, opts = {}) => fetch(path, {
+  ...opts,
+  headers: { "Content-Type": "application/json", "Authorization": `Bearer ${TOKEN}` },
+});
+
+const fail = async (res) => {
+  const body = await res.json().catch(() => ({ error: res.statusText }));
+  alert(body.error || "request failed");
+};
+
+document.getElementById("actions").innerHTML =
+  STEPS.map((s) => `<button data-step="${s}">${s}</button>`).join("");
+for (const b of document.querySelectorAll("#actions button")) {
+  b.onclick = () => start(b.dataset.step);
+}
+
+async function start(step) {
+  const res = await api(`/api/jobs/${step}`, { method: "POST", body: "{}" });
+  if (!res.ok) await fail(res);
+}
+
+async function addSource() {
+  const el = document.getElementById("src");
+  if (!el.value.trim()) return;
+  const res = await api("/api/watchlist", {
+    method: "POST", body: JSON.stringify({ source: el.value.trim() }),
+  });
+  if (!res.ok) return fail(res);
+  el.value = "";
+  refresh();
+}
+
+async function unwatch(source) {
+  if (!confirm(`Stop watching ${source}?`)) return;
+  const res = await api(`/api/watchlist/${encodeURIComponent(source)}`, { method: "DELETE" });
+  if (!res.ok) return fail(res);
+  refresh();
+}
+
+async function enqueue() {
+  const el = document.getElementById("q");
+  if (!el.value.trim()) return;
+  const res = await api("/api/queue", {
+    method: "POST", body: JSON.stringify({ source: el.value.trim() }),
+  });
+  if (!res.ok) return fail(res);
+  el.value = "";
+  refresh();
+}
+
+function setState(s) {
+  const label = document.getElementById("state");
+  const busy = s.status === "running";
+  label.className = s.status === "failed" ? "err" : "muted";
+  label.textContent = busy
+    ? `running ${s.step}…`
+    : s.status === "failed" ? `${s.step} failed: ${s.error}` : s.status;
+  for (const b of document.querySelectorAll("#actions button")) b.disabled = busy;
+}
+
+async function refresh() {
+  const res = await api("/api/status");
+  if (!res.ok) return;
+  const s = await res.json();
+  const queued = Object.values(s.queue).reduce((a, b) => a + b, 0);
+  document.getElementById("status").innerHTML =
+    Object.entries(s.tracks).map(([k, v]) => `<tr><td>${k}</td><td class="n">${v}</td></tr>`).join("")
+    + `<tr><td>queue</td><td class="n">${queued}</td></tr>`
+    + (s.stale_memberships
+        ? `<tr><td class="muted">stale memberships</td><td class="n muted">${s.stale_memberships}</td></tr>`
+        : "")
+    + `<tr><td class="muted">last sync</td><td class="n muted">${s.last_sync || "never"}</td></tr>`;
+
+  const w = await api("/api/watchlist");
+  if (!w.ok) return;
+  const { sources } = await w.json();
+  const rows = document.getElementById("sources");
+  rows.innerHTML = "";
+  for (const src of sources) {
+    const tr = rows.insertRow();
+    tr.insertCell().textContent = src.name || src.source;
+    const btn = document.createElement("button");
+    btn.className = "small";
+    btn.textContent = "unwatch";
+    btn.onclick = () => unwatch(src.source);   // bound, not interpolated
+    tr.insertCell().append(btn);
+  }
+}
+
+const log = document.getElementById("log");
+const events = new EventSource("/api/events");
+events.addEventListener("log", (e) => {
+  const pinned = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  log.textContent += JSON.parse(e.data) + "\n";
+  if (pinned) log.scrollTop = log.scrollHeight;   // don't yank the view while reading
+});
+events.addEventListener("state", (e) => { setState(JSON.parse(e.data)); refresh(); });
+
+refresh();
+// A CLI invocation changes state this server never sees, so poll as well.
+setInterval(refresh, 10000);
+</script>
