@@ -30,6 +30,7 @@ _COVERED_BY = {
     "wizard": "test_doctor_wizard",
     "__init__": "test_app_name",  # APP_NAME and install_hint live there
     "web/runner": "test_web_runner",
+    "web/server": "test_web_server",
     "web/__init__": "test_web_runner",  # a lazy re-export shim, nothing of its own
 }
 

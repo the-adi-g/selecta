@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""HTTP layer for the browser UI.
+
+Deliberately dumb: parse a request, call a pipeline step or a Database method,
+serialise the result. Anything that starts accumulating logic here belongs in
+selecta.pipeline or selecta.sources instead, where the CLI can reach it too —
+otherwise the two front-ends drift.
+
+Written on the standard library so the project gains no dependency, and so
+license discipline (an AGPL repo vetting every import) stays a non-issue.
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from selecta import APP_NAME
+from selecta.config import AppPaths, load_watchlist
+from selecta.db import Database, QueueStatus
+from selecta.web.runner import JobRunner
+
+__all__ = ["WebApp", "build_status", "make_server", "new_token"]
+
+_STATIC = Path(__file__).parent / "static" / "index.html"
+_JSON = {"Content-Type": "application/json; charset=utf-8"}
+_HTML = {"Content-Type": "text/html; charset=utf-8"}
+
+# Hosts that count as "us". A cross-origin caller is refused before routing.
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+Response = tuple[int, dict[str, str], bytes]
+
+
+def new_token() -> str:
+    """A per-session secret. Held in memory only — never logged, never stored."""
+    return secrets.token_urlsafe(32)
+
+
+def build_status(db: Database) -> dict[str, Any]:
+    """Everything the status panel shows. Pure serialisation of existing reads."""
+    last = db.last_sync_run()
+    return {
+        "tracks": db.status_counts(),
+        "queue": db.queue_status_counts(),
+        "failed_queue": [
+            {"id": q.id, "raw_input": q.raw_input}
+            for q in db.queue_by_status(QueueStatus.FAILED)
+        ],
+        "stale_memberships": len(db.stale_memberships()),
+        "last_sync": None if last is None else last.started_at,
+    }
+
+
+def _json(status: int, payload: Any) -> Response:
+    return status, dict(_JSON), json.dumps(payload).encode("utf-8")
+
+
+@dataclass
+class WebApp:
+    paths: AppPaths
+    token: str
+    runner: JobRunner | None = None
+
+    # -- security --------------------------------------------------------- #
+
+    def _origin_ok(self, headers: dict[str, str]) -> bool:
+        """Reject cross-origin callers.
+
+        Binding loopback is not sufficient once the API can mutate state: any
+        page open in the same browser could POST here and the user would never
+        see it. A same-origin request either omits Origin or sends our own.
+        """
+        origin = headers.get("Origin") or headers.get("origin")
+        if origin is None:
+            return True
+        return urlparse(origin).hostname in _LOCAL_HOSTS
+
+    def _token_ok(self, headers: dict[str, str]) -> bool:
+        """Bearer auth, so neither this nor the page hardcodes the app name."""
+        lowered = {k.lower(): v for k, v in headers.items()}
+        header = lowered.get("authorization", "")
+        scheme, _, supplied = header.partition(" ")
+        if scheme.lower() != "bearer":
+            return False
+        return secrets.compare_digest(supplied, self.token)
+
+    # -- routing ---------------------------------------------------------- #
+
+    def handle(self, method: str, path: str, headers: dict[str, str], body: bytes) -> Response:
+        if not self._origin_ok(headers):
+            return _json(403, {"error": "cross-origin request rejected"})
+
+        route = urlparse(path).path.rstrip("/") or "/"
+
+        if method == "GET":
+            read = self._handle_read(route)
+            if read is not None:
+                return read
+
+        if method in {"POST", "DELETE"} and route.startswith("/api/"):
+            if not self._token_ok(headers):
+                return _json(403, {"error": "missing or invalid token"})
+            return self._handle_write(method, route, body)
+
+        return _json(404, {"error": f"no such endpoint: {route}"})
+
+    def _handle_read(self, route: str) -> Response | None:
+        if route == "/":
+            return 200, dict(_HTML), _STATIC.read_bytes()
+        if route == "/api/status":
+            with Database.open(self.paths.db_path) as db:
+                return _json(200, build_status(db))
+        if route == "/api/watchlist":
+            watchlist = load_watchlist(self.paths.config_dir)
+            return _json(
+                200,
+                {"sources": [{"source": e.source, "name": e.name} for e in watchlist.entries]},
+            )
+        if route == "/api/queue":
+            with Database.open(self.paths.db_path) as db:
+                return _json(
+                    200,
+                    {
+                        "pending": [
+                            {"id": q.id, "raw_input": q.raw_input}
+                            for q in db.queue_by_status(QueueStatus.PENDING)
+                        ]
+                    },
+                )
+        return None
+
+    def _handle_write(self, method: str, route: str, body: bytes) -> Response:
+        return _json(404, {"error": f"no such endpoint: {route}"})
+
+
+class _Handler(BaseHTTPRequestHandler):
+    server_version = f"{APP_NAME}-web"
+
+    @property
+    def _app(self) -> WebApp:
+        app: WebApp = self.server.app  # type: ignore[attr-defined]
+        return app
+
+    def _dispatch(self, method: str) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else b""
+        status, headers, payload = self._app.handle(
+            method, self.path, dict(self.headers.items()), body
+        )
+        self.send_response(status)
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler's contract
+        self._dispatch("GET")
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._dispatch("POST")
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self._dispatch("DELETE")
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass  # the app logger already records everything worth recording
+
+
+def make_server(app: WebApp, host: str, port: int) -> ThreadingHTTPServer:
+    """Threading is mandatory, not a nicety: one held-open SSE connection would
+    block every other request on a single-threaded server."""
+    server = ThreadingHTTPServer((host, port), _Handler)
+    server.app = app  # type: ignore[attr-defined]
+    return server
