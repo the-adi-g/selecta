@@ -10,7 +10,13 @@ from selecta.cli import app
 from selecta.config import Settings
 from selecta.db import Database, SourceChannel, TrackStatus
 from selecta.hashing import hash_file
-from selecta.importer import collect_audio_files, import_paths, sweep_inbox
+from selecta.importer import (
+    collect_audio_files,
+    import_paths,
+    prune_empty_dirs,
+    scan_library,
+    sweep_inbox,
+)
 from selecta.library import TrackMeta
 
 runner = CliRunner()
@@ -263,3 +269,87 @@ def test_prune_aborts_without_confirmation(tmp_path: Path) -> None:
     result = runner.invoke(app, [*flags, "prune"], input="n\n")
     assert result.exit_code == 1
     assert path.exists()  # nothing deleted
+
+
+def test_import_adopts_copy_when_the_canonical_file_is_gone(tmp_path: Path) -> None:
+    # A row whose file vanished must never cause the surviving copy to be
+    # deleted — that would destroy the last bytes we have.
+    db = Database.open(":memory:")
+    settings = _settings(tmp_path)
+    src = tmp_path / "one.flac"
+    src.write_bytes(b"ONLY-COPY")
+    import_paths(db, settings, [src], reader=_reader(META))
+    canonical = tmp_path / "lib" / "Bicep - Glue.flac"
+    canonical.unlink()  # file lost behind selecta's back; row still points at it
+
+    survivor = tmp_path / "elsewhere" / "backup.flac"
+    survivor.parent.mkdir()
+    survivor.write_bytes(b"ONLY-COPY")
+    summary = import_paths(db, settings, [survivor], reader=_reader(META))
+
+    assert summary.imported == 1 and summary.duplicates == 0
+    assert db.conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
+    track = db.get_track(summary.track_ids[0])
+    assert track is not None
+    # Re-ingested back to its canonical name rather than deleted.
+    assert Path(track.filepath) == canonical
+    assert canonical.exists()
+
+
+def test_scan_library_adopts_untracked_and_flattens(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    settings = _settings(tmp_path)
+    stray = tmp_path / "lib" / "Old Playlist" / "01 - untitled.flac"
+    stray.parent.mkdir(parents=True)
+    stray.write_bytes(b"STRAY")
+
+    summary = scan_library(db, settings, reader=_reader(META))
+
+    assert summary is not None and summary.imported == 1
+    assert (tmp_path / "lib" / "Bicep - Glue.flac").exists()
+    assert not stray.exists()
+    assert not stray.parent.exists()  # emptied subfolder cleaned up
+
+
+def test_scan_library_is_idempotent(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    settings = _settings(tmp_path)
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "x.flac").write_bytes(b"X")
+    first = scan_library(db, settings, reader=_reader(META))
+    second = scan_library(db, settings, reader=_reader(META))
+
+    assert first is not None and first.imported == 1
+    assert second is not None and second.imported == 0 and second.failed == 0
+    assert db.conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
+
+
+def test_scan_library_missing_root_returns_none(tmp_path: Path) -> None:
+    assert scan_library(Database.open(":memory:"), _settings(tmp_path)) is None
+
+
+def test_prune_empty_dirs_keeps_root_and_occupied(tmp_path: Path) -> None:
+    (tmp_path / "empty" / "nested").mkdir(parents=True)
+    (tmp_path / "full").mkdir()
+    (tmp_path / "full" / "keep.flac").write_bytes(b"K")
+
+    prune_empty_dirs(tmp_path)
+
+    assert tmp_path.is_dir()  # never removes the root itself
+    assert not (tmp_path / "empty").exists()  # collapses the whole nest
+    assert (tmp_path / "full" / "keep.flac").exists()
+
+
+def test_prune_empty_dirs_disregards_finder_residue(tmp_path: Path) -> None:
+    # Finder drops a .DS_Store into every folder it renders; honouring it would
+    # strand every flattened playlist folder forever.
+    (tmp_path / "stale").mkdir()
+    (tmp_path / "stale" / ".DS_Store").write_bytes(b"junk")
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / ".DS_Store").write_bytes(b"junk")
+    (tmp_path / "notes" / "setlist.txt").write_bytes(b"real")
+
+    prune_empty_dirs(tmp_path)
+
+    assert not (tmp_path / "stale").exists()
+    assert (tmp_path / "notes" / "setlist.txt").exists()  # real content protected

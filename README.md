@@ -25,7 +25,8 @@ New here? `selecta guide` walks you through everything.
   (one-time `spotify-auth`), or local `.txt` lists; all re-polled every run so
   new adds flow in automatically. One-offs via `selecta enqueue "Artist - Title"`.
 - 📥 **Bring your own files** — `selecta import` (or a watched inbox folder)
-  moves Bandcamp buys and rips into the same dedup/analyze/tag pipeline.
+  moves Bandcamp buys and rips into the same dedup/analyze/tag pipeline;
+  `selecta scan` adopts anything already sitting in the library.
 - ⬇️ **Soulseek downloads** via the external `sockseek` tool (formerly `sldl`),
   auto-installed at `init` / `doctor` / first sync — including inside Docker.
 - 🧹 **Smart library** — content-hash dedup, prefer-lossless, optional WAV → FLAC.
@@ -161,6 +162,7 @@ selecta run         # sync → dedup → analyze → tag
 | `add <source>` | Watch a source: Spotify playlist URL, `spotify:liked`, `spotify:top`, or a local `.txt` list (one `Artist - Title` per line). `--name` labels it. |
 | `enqueue <url\|query>` | Queue one track (Spotify link or `artist - title`); downloads on the next run. |
 | `import <paths…>` | Move your own audio files into the library (`--playlist` attaches them to a named collection); dedups, analyzes, and tags them. |
+| `scan` | Adopt audio already sitting in the library that selecta doesn't know about, re-lay every file out under the current `name_format` (flattening stale subfolders), then dedup/analyze/tag. |
 | `spotify-auth` | One-time browser login; saves a refresh token with the scopes Liked Songs / Top Tracks need. |
 | `sync` | Download missing tracks via sockseek; upsert tracks + playlist membership. |
 | `dedup` | Collapse duplicates (content hash + ISRC + normalized artist/title; prefer lossless). |
@@ -170,7 +172,7 @@ selecta run         # sync → dedup → analyze → tag
 | `history` | What changed: adds, removals, better-copy replacements, playlist changes (`--since 7d`). |
 | `unwatch <source\|name>` | Stop watching a source (e.g. a playlist you deleted on Spotify) and mark its tracks removed-from-playlist; follow with `prune` to delete the files. |
 | `prune` | Opt-in: delete local files for tracks removed from their Spotify feeds (asks first; `--yes` skips; never touches manual imports or tracks still in another playlist). |
-| `run` | Chain `sync → poll → drain → inbox import → dedup → analyze → tag` (what the scheduler calls). |
+| `run` | Chain `sync → poll → drain → inbox import → scan → dedup → analyze → tag` (what the scheduler calls). |
 
 Global flags: `--config <dir>`, `--data <dir>`, `--verbose`, `--log-file`.
 

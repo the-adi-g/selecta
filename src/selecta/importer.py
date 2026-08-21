@@ -20,14 +20,25 @@ from selecta.library import (
     ffmpeg_transcode_to_flac,
     ingest_tracks,
     read_metadata,
+    relayout_tracks,
 )
 
 _log = logging.getLogger(__name__)
 
-__all__ = ["ImportSummary", "collect_audio_files", "import_paths", "sweep_inbox"]
+__all__ = [
+    "ImportSummary",
+    "collect_audio_files",
+    "import_paths",
+    "prune_empty_dirs",
+    "scan_library",
+    "sweep_inbox",
+]
 
 # Files still being written by a browser/finder copy.
 PARTIAL_SUFFIXES = frozenset({".part", ".crdownload", ".tmp", ".download"})
+
+# Filesystem detritus that never counts as a directory being "in use".
+_DISPOSABLE_RESIDUE = frozenset({".DS_Store", "Thumbs.db"})
 
 # The playlists.source prefix for manual collections ("--playlist Wedding" ->
 # source "manual:Wedding") — keeps them distinct from URLs and file paths.
@@ -102,10 +113,28 @@ def import_paths(
             # row's filepath at this stray copy.
             if playlist_id is not None:
                 db.add_membership(playlist_id, existing.id)
-            if file.resolve() != Path(existing.filepath).resolve():
-                _log.info("import: %s duplicates track %d (%s); removing the copy",
-                          file, existing.id, existing.filepath)
-                file.unlink()
+            canonical = Path(existing.filepath)
+            if file.resolve() != canonical.resolve():
+                if canonical.exists():
+                    _log.info("import: %s duplicates track %d (%s); removing the copy",
+                              file, existing.id, existing.filepath)
+                    file.unlink()
+                else:
+                    # The row's file is gone (moved or deleted behind our back),
+                    # so this copy is the only surviving one — adopt it instead
+                    # of deleting the last bytes we have. Re-ingest lays it out.
+                    _log.warning("import: track %d lost its file (%s); adopting %s",
+                                 existing.id, existing.filepath, file)
+                    db.update_track_file(
+                        existing.id,
+                        filepath=str(file),
+                        content_hash=content_hash,
+                        format=file.suffix.lstrip(".").lower() or None,
+                    )
+                    db.set_status(existing.id, TrackStatus.DOWNLOADED)
+                    summary.imported += 1
+                    summary.track_ids.append(existing.id)
+                    continue
             summary.duplicates += 1
             continue
         meta = reader(file)
@@ -159,3 +188,55 @@ def sweep_inbox(
     if settled:
         _log.info("inbox sweep: importing %d file(s) from %s", len(settled), inbox)
     return import_paths(db, settings, settled, reader=reader, transcoder=transcoder)
+
+
+def scan_library(
+    db: Database,
+    settings: Settings,
+    *,
+    reader: Callable[[Path], TrackMeta] = read_metadata,
+    transcoder: Transcoder = ffmpeg_transcode_to_flac,
+) -> ImportSummary | None:
+    """Adopt audio already sitting in the library that the ledger doesn't know.
+
+    Files land in the library by other means than the pipeline — a hand drag,
+    a restore from backup, sockseek's per-playlist download folders — and
+    nothing else registers them, so they are never analyzed or tagged. This
+    walks ``library.path``, adopts whatever is unregistered, and re-lays the
+    result out under the current ``name_format`` (which is what flattens stale
+    subfolders). Already-registered files are recognised by content hash and
+    left alone, so re-running is free.
+
+    Returns ``None`` when the library directory doesn't exist yet.
+    """
+    root = settings.library.path
+    if not root.is_dir():
+        return None
+    summary = import_paths(db, settings, [root], reader=reader, transcoder=transcoder)
+    relayout = relayout_tracks(db, settings)
+    summary.failed += relayout.failed
+    summary.failures.extend((str(tid), msg) for tid, msg in relayout.failures)
+    prune_empty_dirs(root)
+    return summary
+
+
+def prune_empty_dirs(root: Path) -> None:
+    """Remove empty directories under ``root`` (never ``root`` itself).
+
+    Flattening a library leaves the old per-playlist folders behind as empty
+    shells. Deepest-first so a nest of them collapses in one pass. A lone
+    ``.DS_Store`` does not count as occupancy — Finder drops one into every
+    folder it renders and regenerates it on demand, so honouring it would
+    strand an otherwise-empty directory forever. Any other leftover file makes
+    the directory occupied: we delete directories, not content.
+    """
+    for path in sorted((p for p in root.rglob("*") if p.is_dir()), reverse=True):
+        residue = list(path.iterdir())
+        if residue and all(f.name in _DISPOSABLE_RESIDUE for f in residue):
+            for f in residue:
+                f.unlink(missing_ok=True)
+        try:
+            path.rmdir()  # fails, harmlessly, unless genuinely empty
+        except OSError:
+            continue
+        _log.info("removed empty directory %s", path)

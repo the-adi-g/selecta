@@ -194,6 +194,39 @@ def test_render_invocation_includes_source_and_format(tmp_path: Path) -> None:
     assert "flac" in inv.argv
 
 
+def test_render_invocation_skips_existing_by_tag(tmp_path: Path) -> None:
+    """Default skip-mode is sockseek's own per-source index, which cannot see
+    the rest of the library — so every playlist re-downloads what we own."""
+    inv = render_invocation(
+        binary=Path("/bin/sldl"),
+        entry=WatchlistEntry(source="spotify://playlist/x"),
+        settings=_settings(tmp_path),
+        secrets=Secrets(),
+        output_dir=tmp_path / "out",
+        index_path=tmp_path / "i.csv",
+    )
+    assert "--no-skip-existing" not in inv.argv
+    where = inv.argv.index("--skip-mode-output-dir")
+    assert inv.argv[where + 1] == "tag"
+
+
+def test_render_invocation_extra_args_can_override_skip_mode(tmp_path: Path) -> None:
+    # extra_args land last, so the user keeps the final word on our default.
+    settings = Settings.model_validate({
+        "library": {"path": str(tmp_path)},
+        "sync": {"extra_args": ["--skip-mode-output-dir", "name"]},
+    })
+    inv = render_invocation(
+        binary=Path("/bin/sldl"),
+        entry=WatchlistEntry(source="q"),
+        settings=settings,
+        secrets=Secrets(),
+        output_dir=tmp_path,
+        index_path=tmp_path / "i.csv",
+    )
+    assert inv.argv[-2:] == ["--skip-mode-output-dir", "name"]
+
+
 def test_render_invocation_extra_args_last(tmp_path: Path) -> None:
     settings = Settings.model_validate(
         {"library": {"path": str(tmp_path)}, "sync": {"extra_args": ["--fast-search", "--debug"]}}

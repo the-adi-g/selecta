@@ -8,15 +8,17 @@ from pathlib import Path
 import pytest
 
 from selecta.config import Settings
-from selecta.db import Database
+from selecta.db import Database, TrackStatus
 from selecta.hashing import hash_file
 from selecta.library import (
     TrackMeta,
     dedup,
     ingest_path,
+    ingest_tracks,
     normalize_track_key,
     quality_rank,
     reconcile,
+    relayout_tracks,
     render_relative_path,
 )
 
@@ -83,7 +85,24 @@ def test_render_relative_path_allows_template_subdirs() -> None:
 def test_render_relative_path_sanitizes_token_separators() -> None:
     # A slash inside the artist value must not create a spurious directory.
     rel = render_relative_path("{artist}", TrackMeta(artist="AC/DC"))
-    assert rel == Path("ACDC")
+    assert rel == Path("AC, DC")
+    assert len(rel.parts) == 1
+
+
+def test_render_relative_path_keeps_multi_artist_readable() -> None:
+    # "/" is ID3v2.3's multi-value delimiter: deleting it welded the two names
+    # into "Arno CostNorman Doray". It must read as a list instead.
+    rel = render_relative_path(
+        "{artist} - {title}",
+        TrackMeta(artist="Arno Cost/Norman Doray", title="Show Luv"),
+    )
+    assert rel == Path("Arno Cost, Norman Doray - Show Luv")
+
+
+def test_render_relative_path_trims_dangling_separator() -> None:
+    # A trailing delimiter must not leave a dangling comma in the filename.
+    rel = render_relative_path("{artist}", TrackMeta(artist="Bicep/"))
+    assert rel == Path("Bicep")
 
 
 def test_render_relative_path_empty_falls_back() -> None:
@@ -512,3 +531,134 @@ def test_reingesting_identical_content_drops_the_duplicate(tmp_path: Path) -> No
     assert again.path == canonical.path
     assert again.content_hash == canonical.content_hash
     assert not second.exists(), "the duplicate source is removed"
+
+
+def test_ingest_backfills_isrc_from_file_tags(tmp_path: Path) -> None:
+    """sockseek's index has no ISRC column, so it must come off the file."""
+    db = Database.open(":memory:")
+    settings = Settings.model_validate({"library": {"path": str(tmp_path / "lib")}})
+    src = tmp_path / "dl" / "raw.flac"
+    src.parent.mkdir()
+    src.write_bytes(b"AUDIO")
+    # A sync row: artist+title from the index, ISRC absent (as sockseek leaves it).
+    track_id = db.upsert_track(
+        content_hash=hash_file(src), filepath=str(src),
+        artist="SOSA", title="Its Time to Move", format="flac",
+        status=TrackStatus.DOWNLOADED,
+    )
+    assert db.get_track(track_id).isrc is None
+
+    tagged = TrackMeta(artist="SOSA", title="Its Time to Move",
+                       format="flac", isrc="USZXT2352178")
+    ingest_tracks(db, settings, reader=lambda _p: tagged)
+
+    assert db.get_track(track_id).isrc == "USZXT2352178"
+
+
+def test_isrc_backfill_lets_dedup_beat_artist_spelling_drift(tmp_path: Path) -> None:
+    """The end selecta actually cares about: one recording, two spellings."""
+    db = Database.open(":memory:")
+    settings = Settings.model_validate({"library": {"path": str(tmp_path / "lib")}})
+    isrc = "USZXT2352178"
+
+    # Already owned, imported long ago, ISRC known, spelled one way.
+    owned = tmp_path / "lib" / "Sosa UK - Its Time to Move.flac"
+    owned.parent.mkdir(parents=True)
+    owned.write_bytes(b"OWNED-COPY-WHICH-IS-THE-BIGGER-AND-BETTER-RIP")
+    owned_id = db.upsert_track(
+        content_hash=hash_file(owned), filepath=str(owned), artist="Sosa UK",
+        title="Its Time to Move", format="flac", isrc=isrc, status=TrackStatus.TAGGED,
+    )
+
+    # Freshly downloaded, spelled another way, ISRC only in the file's tags.
+    fetched = tmp_path / "dl" / "raw.flac"
+    fetched.parent.mkdir()
+    fetched.write_bytes(b"FETCHED-COPY")
+    fetched_id = db.upsert_track(
+        content_hash=hash_file(fetched), filepath=str(fetched), artist="SOSA",
+        title="Its Time to Move", format="flac", status=TrackStatus.DOWNLOADED,
+    )
+    assert normalize_track_key("Sosa UK", "Its Time to Move") != normalize_track_key(
+        "SOSA", "Its Time to Move"
+    )  # artist+title alone can never match these
+
+    ingest_tracks(db, settings, reader=lambda _p: TrackMeta(
+        artist="SOSA", title="Its Time to Move", format="flac", isrc=isrc))
+    result = dedup(db)
+
+    # The shared ISRC bridges the two spellings, so exactly one survives —
+    # and it is the better rip, not merely whichever arrived last.
+    assert sorted(result.removed) == [fetched_id]
+    assert result.kept == [owned_id]
+    assert Path(db.get_track(owned_id).filepath).exists()
+
+
+def test_relayout_drops_a_stale_disambiguator(tmp_path: Path) -> None:
+    """dedup can delete the winner, stranding the survivor wearing a "(2)"."""
+    db = Database.open(":memory:")
+    settings = _settings(tmp_path / "lib")
+    survivor = tmp_path / "lib" / "Bicep - Glue (2).flac"
+    survivor.parent.mkdir(parents=True)
+    survivor.write_bytes(b"SURVIVOR")
+    track_id = db.upsert_track(
+        content_hash=hash_file(survivor), filepath=str(survivor), artist="Bicep",
+        title="Glue", format="flac", status=TrackStatus.TAGGED,
+    )
+
+    result = relayout_tracks(db, settings)
+
+    assert result.renamed == 1 and result.failed == 0
+    assert Path(db.get_track(track_id).filepath) == tmp_path / "lib" / "Bicep - Glue.flac"
+    assert (tmp_path / "lib" / "Bicep - Glue.flac").exists()
+    assert not survivor.exists()
+
+
+def test_relayout_is_a_noop_on_a_settled_library(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    settings = _settings(tmp_path / "lib")
+    canonical = tmp_path / "lib" / "Bicep - Glue.flac"
+    canonical.parent.mkdir(parents=True)
+    canonical.write_bytes(b"CANON")
+    db.upsert_track(
+        content_hash=hash_file(canonical), filepath=str(canonical), artist="Bicep",
+        title="Glue", format="flac", status=TrackStatus.TAGGED,
+    )
+
+    assert relayout_tracks(db, settings).renamed == 0
+    assert canonical.exists()
+
+
+def test_relayout_keeps_genuinely_colliding_tracks_apart(tmp_path: Path) -> None:
+    """Two *different* recordings rendering to one name must stay separate."""
+    db = Database.open(":memory:")
+    settings = _settings(tmp_path / "lib")
+    lib = tmp_path / "lib"
+    lib.mkdir(parents=True)
+    for name, content in (("Bicep - Glue.flac", b"RIP-A"), ("stray.flac", b"RIP-B")):
+        (lib / name).write_bytes(content)
+        db.upsert_track(
+            content_hash=hash_file(lib / name), filepath=str(lib / name), artist="Bicep",
+            title="Glue", format="flac", status=TrackStatus.TAGGED,
+        )
+
+    relayout_tracks(db, settings)
+
+    paths = {r["filepath"] for r in db.conn.execute("SELECT filepath FROM tracks")}
+    assert len(paths) == 2  # never collapsed onto one path
+    assert all(Path(p).exists() for p in paths)
+
+
+def test_relayout_ignores_files_outside_the_library(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    settings = _settings(tmp_path / "lib")
+    (tmp_path / "lib").mkdir(parents=True)
+    outside = tmp_path / "elsewhere" / "raw.flac"
+    outside.parent.mkdir(parents=True)
+    outside.write_bytes(b"OUTSIDE")
+    db.upsert_track(
+        content_hash=hash_file(outside), filepath=str(outside), artist="Bicep",
+        title="Glue", format="flac", status=TrackStatus.DOWNLOADED,
+    )
+
+    assert relayout_tracks(db, settings).renamed == 0
+    assert outside.exists()  # ingest owns the move into the library, not relayout

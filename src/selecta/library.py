@@ -33,6 +33,7 @@ __all__ = [
     "quality_rank",
     "read_metadata",
     "reconcile",
+    "relayout_tracks",
     "render_relative_path",
 ]
 
@@ -48,7 +49,9 @@ LOSSLESS_FORMATS = frozenset({"flac", "wav", "aiff", "aif", "alac"})
 
 # Characters illegal/awkward in a path segment (we sanitize tokens, not the
 # template, so an intentional "/" in name_format can still create subdirs).
-_ILLEGAL_TOKEN_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+# Separators are split out because they carry meaning — see _sanitize_token.
+_PATH_SEPARATORS = re.compile(r"\s*[\\/]\s*")
+_ILLEGAL_TOKEN_CHARS = re.compile(r'[:*?"<>|\x00-\x1f]')
 _WS = re.compile(r"\s+")
 _NON_ALNUM = re.compile(r"[^a-z0-9]+")
 
@@ -178,8 +181,14 @@ class _DefaultDict(dict[str, str]):
 
 
 def _sanitize_token(value: str | None) -> str:
-    cleaned = _ILLEGAL_TOKEN_CHARS.sub("", value or "")
-    return _WS.sub(" ", cleaned).strip()
+    # Path separators are ID3v2.3's multi-value delimiter ("Arno Cost/Norman
+    # Doray"), so they become a list separator rather than vanishing — deleting
+    # them welded collaborators into one name ("Arno CostNorman Doray"). A band
+    # whose name genuinely contains a slash reads as "AC, DC"; that is rarer
+    # than a collab, and no filesystem can hold the slash either way.
+    listed = _PATH_SEPARATORS.sub(", ", value or "")
+    cleaned = _ILLEGAL_TOKEN_CHARS.sub("", listed)
+    return _WS.sub(" ", cleaned).strip().strip(",").strip()
 
 
 def render_relative_path(name_format: str, meta: TrackMeta) -> Path:
@@ -374,9 +383,17 @@ def ingest_tracks(
             format=ingested.path.suffix.lstrip(".").lower() or None,
         )
         if kept:
-            if not (track.title and track.artist):
+            if not (track.title and track.artist and track.isrc):
                 # Album rows in the index carry no per-file title; fill the DB
                 # row from the file's own tags so dedup and tagging can key on it.
+                #
+                # ISRC is checked separately because sockseek's index has no
+                # ISRC column at all: a sync row arrives with artist+title but
+                # never an ISRC, and ISRC is the *only* identifier that survives
+                # artist-spelling drift ("SOSA" vs "Sosa UK"). Without this the
+                # row falls back to normalized artist+title, misses the copy
+                # already in the library, and dedup keeps both. fill_track_meta
+                # COALESCEs, so nothing already known is overwritten.
                 meta = reader(ingested.path)
                 db.fill_track_meta(
                     track.id, title=meta.title, artist=meta.artist, album=meta.album,
@@ -385,6 +402,62 @@ def ingest_tracks(
             summary.ingested += 1
         else:
             summary.deduped += 1
+    return summary
+
+
+@dataclass
+class RelayoutSummary:
+    renamed: int = 0
+    failed: int = 0
+    failures: list[tuple[int, str]] = field(default_factory=list)
+
+
+def relayout_tracks(db: Database, settings: Settings) -> RelayoutSummary:
+    """Rename already-ingested files that no longer match ``name_format``.
+
+    Ingest lays a file out exactly once, when it arrives. Two things later
+    invalidate that name and nothing else repairs them:
+
+    * ``_free_path`` disambiguation. Two rips of one recording collide, the
+      loser lands as "Track (2)", then dedup deletes the *winner* because the
+      loser was the better copy — leaving the only surviving file wearing a
+      "(2)" that now says "duplicate" to every DJ tool reading the folder.
+    * A changed ``name_format`` or token-sanitising rule, which otherwise only
+      applies to music that happens to arrive afterwards.
+
+    Only files under ``library.path`` are touched, and only when the rendered
+    name actually differs — so this is a no-op on a settled library and safe to
+    run every scan. Content is unchanged, so the hash carries over untouched.
+    """
+    summary = RelayoutSummary()
+    root = settings.library.path.resolve()
+    for status in (TrackStatus.DOWNLOADED, TrackStatus.ANALYZED, TrackStatus.TAGGED):
+        for track in db.tracks_by_status(status):
+            current = Path(track.filepath)
+            if not current.exists() or not current.resolve().is_relative_to(root):
+                continue
+            meta = TrackMeta(artist=track.artist, title=track.title, album=track.album)
+            base = root / render_relative_path(settings.library.name_format, meta)
+            target = base.with_name(base.name + current.suffix.lower())
+            if target == current.resolve():
+                continue
+            target = _free_path(target)
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(current), str(target))
+            except OSError as exc:
+                _log.error("relayout failed for track %d (%s): %s", track.id, current, exc)
+                summary.failed += 1
+                summary.failures.append((track.id, str(exc)))
+                continue
+            db.update_track_file(
+                track.id,
+                filepath=str(target),
+                content_hash=track.content_hash,  # a move preserves the bytes
+                format=target.suffix.lstrip(".").lower() or None,
+            )
+            _log.info("relayout: %s -> %s", current.name, target.name)
+            summary.renamed += 1
     return summary
 
 

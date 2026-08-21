@@ -40,6 +40,7 @@ from selecta.pipeline import (
     dedup_step,
     inbox_step,
     poll_and_drain_step,
+    scan_step,
     sync_step,
     tag_step,
 )
@@ -523,6 +524,14 @@ def _render_inbox(summary: ImportSummary | None) -> None:
         )
 
 
+def _render_scan(summary: ImportSummary | None) -> None:
+    if summary is not None and (summary.imported or summary.failed):
+        console.print(
+            f"[green]Scan:[/green] adopted {summary.imported} untracked file(s), "
+            f"{summary.failed} failed."
+        )
+
+
 def _render_dedup(result: DedupStep) -> None:
     if result.forgotten:
         console.print(
@@ -727,6 +736,34 @@ def import_cmd(
 
 
 @app.command()
+def scan(ctx: typer.Context) -> None:
+    """Adopt audio already in the library that selecta doesn't know about yet.
+
+    Registers anything unregistered under `library.path`, re-lays every file
+    out under the current `name_format` (flattening stale subfolders), then
+    dedups, analyzes, and tags. Safe to re-run; `run` does this too.
+    """
+    app_ctx = _ctx(ctx)
+    settings = _settings(app_ctx)
+    with _open_db(app_ctx) as db:
+        summary = scan_step(db, _context(app_ctx, settings))
+        if summary is None:
+            console.print(f"[yellow]Library not found:[/yellow] {settings.library.path}")
+            raise typer.Exit(code=1)
+        console.print(
+            f"Adopted {summary.imported} untracked file(s); "
+            f"{summary.duplicates} already known, {summary.failed} failed."
+        )
+        for name, message in summary.failures:
+            console.print(f"  [red]•[/red] {name}: {message}")
+        if summary.imported:
+            pipeline_ctx = _context(app_ctx, settings)
+            _render_dedup(dedup_step(db))
+            _render_analyze(analyze_step(db, pipeline_ctx))
+            _render_tag(tag_step(db, pipeline_ctx))
+
+
+@app.command()
 def prune(
     ctx: typer.Context,
     yes: Annotated[
@@ -838,7 +875,7 @@ def history(
 
 @app.command(name="run")
 def run_all(ctx: typer.Context) -> None:
-    """Chain sync → poll → drain → dedup → analyze → tag (the scheduler's entrypoint)."""
+    """Chain sync → poll → drain → inbox → scan → dedup → analyze → tag."""
     console.rule(f"{APP_NAME} run")
     app_ctx = _ctx(ctx)
     pipeline_ctx = _context(app_ctx, _settings(app_ctx))
@@ -848,6 +885,7 @@ def run_all(ctx: typer.Context) -> None:
         _render_sync(sync_step(db, pipeline_ctx), pipeline_ctx)
         _render_poll_drain(poll_and_drain_step(db, pipeline_ctx))
         _render_inbox(inbox_step(db, pipeline_ctx))
+        _render_scan(scan_step(db, pipeline_ctx))
         _render_dedup(dedup_step(db))
         _render_analyze(analyze_step(db, pipeline_ctx))
         _render_tag(tag_step(db, pipeline_ctx))

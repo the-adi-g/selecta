@@ -39,6 +39,7 @@ __all__ = [
     "ensure_downloader",
     "inbox_step",
     "poll_and_drain_step",
+    "scan_step",
     "sync_step",
     "tag_step",
 ]
@@ -152,6 +153,13 @@ def inbox_step(db: Database, ctx: PipelineContext) -> ImportSummary | None:
     from selecta.importer import sweep_inbox
 
     return sweep_inbox(db, ctx.settings)
+
+
+def scan_step(db: Database, ctx: PipelineContext) -> ImportSummary | None:
+    """Adopt untracked audio already in the library. ``None`` if it's missing."""
+    from selecta.importer import scan_library
+
+    return scan_library(db, ctx.settings)
 
 
 def dedup_step(db: Database) -> DedupStep:
