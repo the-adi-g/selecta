@@ -164,7 +164,7 @@ selecta run         # sync → dedup → analyze → tag
 | `import <paths…>` | Move your own audio files into the library (`--playlist` attaches them to a named collection); dedups, analyzes, and tags them. |
 | `scan` | Adopt audio already sitting in the library that selecta doesn't know about, re-lay every file out under the current `name_format` (flattening stale subfolders), then dedup/analyze/tag. |
 | `spotify-auth` | One-time browser login; saves a refresh token with the scopes Liked Songs / Top Tracks need. |
-| `sync` | Download missing tracks via sockseek; upsert tracks + playlist membership. |
+| `sync` | Download missing tracks via sockseek; upsert tracks + playlist membership. `--source` narrows it to one watched entry, to prioritise a playlist you just added. |
 | `ingest` | Organize already-downloaded tracks into the library (WAV/AIFF→FLAC, rename, prune empty folders) without syncing — how you resume after stopping a run mid-download. |
 | `dedup` | Collapse duplicates (content hash + ISRC + normalized artist/title; prefer lossless). |
 | `analyze` | Compute BPM/key/Camelot/energy/genre/mood for new tracks; cache in SQLite. |

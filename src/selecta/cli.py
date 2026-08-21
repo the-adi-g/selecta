@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -21,6 +21,7 @@ from selecta.config import (
     AppPaths,
     ConfigError,
     Settings,
+    WatchlistEntry,
     load_secrets,
     load_settings,
     load_watchlist,
@@ -546,11 +547,58 @@ def _render_tag(summary: TagSummary) -> None:
     console.print(f"[green]Tag:[/green] tagged {summary.tagged}, {summary.failed} failed.")
 
 
+def _select_entries(
+    entries: list[WatchlistEntry], source: str | None
+) -> list[WatchlistEntry]:
+    """The watchlist entries matching ``source``; all of them when it is None.
+
+    Matches the canonical source or the friendly name, case-insensitively —
+    the same two handles ``unwatch`` accepts, so one spelling works everywhere.
+    """
+    if source is None:
+        return entries
+    from selecta.feeds import canonical_source
+
+    wanted = canonical_source(source)
+    needle = source.strip().lower()
+    chosen = [
+        e
+        for e in entries
+        if e.source == wanted or (e.name or "").strip().lower() == needle
+    ]
+    if not chosen:
+        console.print(f"[red]Not a watched source:[/red] {source!r}. Watching:")
+        for e in entries:
+            console.print(f"  • {e.source}" + (f"  ({e.name})" if e.name else ""))
+        raise typer.Exit(code=2)
+    return chosen
+
+
 @app.command()
-def sync(ctx: typer.Context) -> None:
-    """Download missing tracks for each watched playlist via sockseek."""
+def sync(
+    ctx: typer.Context,
+    source: Annotated[
+        str | None,
+        typer.Option(
+            "--source", "-s",
+            help="Sync only this watched source (URL/path or its friendly name).",
+        ),
+    ] = None,
+) -> None:
+    """Download missing tracks for each watched playlist via sockseek.
+
+    ``--source`` narrows the run to one entry, so a playlist you just added
+    can be fetched without re-walking every other source first.
+    """
     app_ctx = _ctx(ctx)
     pipeline_ctx = _context(app_ctx, _settings(app_ctx))
+    if source is not None:
+        # Watchlist is a pydantic model; PipelineContext is a dataclass.
+        chosen = _select_entries(pipeline_ctx.watchlist.entries, source)
+        pipeline_ctx = replace(
+            pipeline_ctx,
+            watchlist=pipeline_ctx.watchlist.model_copy(update={"entries": chosen}),
+        )
     with _exclusive(app_ctx), _open_db(app_ctx) as db:
         _render_sync(sync_step(db, pipeline_ctx), pipeline_ctx)
 

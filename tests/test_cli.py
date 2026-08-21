@@ -323,3 +323,38 @@ def test_ingest_command_with_nothing_to_do(tmp_path: Path) -> None:
     )
     assert result.exit_code == 0
     assert "0" in result.output
+
+
+def test_sync_source_filter_selects_one_entry(tmp_path: Path) -> None:
+    """Prioritising one playlist must not re-walk every other watched source."""
+    from selecta.cli import _select_entries
+    from selecta.config import WatchlistEntry
+
+    entries = [
+        WatchlistEntry(source="https://open.spotify.com/playlist/AAA", name="First"),
+        WatchlistEntry(source="https://open.spotify.com/playlist/BBB", name="Second"),
+    ]
+    by_url = _select_entries(entries, "https://open.spotify.com/playlist/BBB")
+    assert [e.source for e in by_url] == ["https://open.spotify.com/playlist/BBB"]
+
+    by_name = _select_entries(entries, "first")  # case-insensitive friendly name
+    assert [e.source for e in by_name] == ["https://open.spotify.com/playlist/AAA"]
+
+
+def test_sync_source_filter_unknown_raises(tmp_path: Path) -> None:
+    import typer
+
+    from selecta.cli import _select_entries
+    from selecta.config import WatchlistEntry
+
+    entries = [WatchlistEntry(source="https://open.spotify.com/playlist/AAA")]
+    with pytest.raises(typer.Exit):
+        _select_entries(entries, "nope")
+
+
+def test_sync_source_filter_none_returns_everything(tmp_path: Path) -> None:
+    from selecta.cli import _select_entries
+    from selecta.config import WatchlistEntry
+
+    entries = [WatchlistEntry(source="a.txt"), WatchlistEntry(source="b.txt")]
+    assert _select_entries(entries, None) == entries
