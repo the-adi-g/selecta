@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from selecta import APP_NAME
 from selecta.config import AppPaths, load_watchlist
@@ -187,6 +187,57 @@ class WebApp:
         return None
 
     def _handle_write(self, method: str, route: str, body: bytes) -> Response:
+        # Imported here rather than at module scope: these pull in the pipeline,
+        # and a read-only request should not pay for it.
+        from selecta.locking import AlreadyRunning
+        from selecta.queue import enqueue as enqueue_request
+        from selecta.sources import SourceError, add_source, unwatch_source
+
+        try:
+            payload = json.loads(body) if body else {}
+        except json.JSONDecodeError:
+            return _json(400, {"error": "body is not valid JSON"})
+
+        if method == "POST" and route.startswith("/api/jobs/"):
+            if self.runner is None:
+                return _json(503, {"error": "no job runner"})
+            step = route.rsplit("/", 1)[-1]
+            try:
+                self.runner.start(step)
+            except ValueError as exc:
+                return _json(400, {"error": str(exc)})
+            except AlreadyRunning as exc:
+                return _json(409, {"error": str(exc)})
+            return _json(202, {"step": step})
+
+        if method == "POST" and route == "/api/watchlist":
+            try:
+                added = add_source(
+                    self.paths.config_dir,
+                    str(payload.get("source", "")),
+                    name=payload.get("name") or None,
+                )
+            except SourceError as exc:
+                return _json(400, {"error": str(exc)})
+            return _json(201, {"source": added.source, "total": added.total})
+
+        if method == "DELETE" and route.startswith("/api/watchlist/"):
+            source = unquote(route[len("/api/watchlist/") :])
+            with Database.open(self.paths.db_path) as db:
+                try:
+                    unwatched = unwatch_source(db, self.paths.config_dir, source)
+                except SourceError as exc:
+                    return _json(404, {"error": str(exc)})
+            return _json(200, {"source": unwatched.source, "marked": unwatched.marked})
+
+        if method == "POST" and route == "/api/queue":
+            raw = str(payload.get("source", "")).strip()
+            if not raw:
+                return _json(400, {"error": "source is required"})
+            with Database.open(self.paths.db_path) as db:
+                queued = enqueue_request(db, raw)
+            return _json(201, {"outcome": queued.outcome})
+
         return _json(404, {"error": f"no such endpoint: {route}"})
 
 

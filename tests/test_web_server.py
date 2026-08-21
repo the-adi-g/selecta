@@ -121,3 +121,96 @@ def test_sse_without_a_runner_yields_only_state(tmp_path: Path) -> None:
     stop = threading.Event()
     frames = list(sse_frames(_app(tmp_path), stop))
     assert len(frames) == 1 and b'"idle"' in frames[0]
+
+
+SPOTIFY = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"
+
+
+def _with_runner(tmp_path: Path) -> WebApp:
+    from selecta.web.runner import JobRunner
+
+    app = _app(tmp_path)
+    app.runner = JobRunner(app.paths, lambda _step: None)
+    return app
+
+
+def _post(app: WebApp, path: str, payload: dict, token: str = TOKEN) -> tuple[int, object]:
+    status, _h, body = app.handle(
+        "POST",
+        path,
+        {"Host": "127.0.0.1:8765", "Authorization": f"Bearer {token}"},
+        json.dumps(payload).encode(),
+    )
+    return status, (json.loads(body) if body else None)
+
+
+def test_starting_a_job_returns_accepted(tmp_path: Path) -> None:
+    app = _with_runner(tmp_path)
+    status, payload = _post(app, "/api/jobs/scan", {})
+    assert status == 202
+    assert isinstance(payload, dict) and payload["step"] == "scan"
+    app.runner.wait(timeout=5)
+
+
+def test_starting_an_unknown_step_is_400(tmp_path: Path) -> None:
+    status, _payload = _post(_with_runner(tmp_path), "/api/jobs/obliterate", {})
+    assert status == 400
+
+
+def test_starting_a_job_while_locked_is_409(tmp_path: Path) -> None:
+    from selecta.locking import pipeline_lock
+
+    app = _with_runner(tmp_path)
+    with pipeline_lock(app.paths):
+        status, payload = _post(app, "/api/jobs/scan", {})
+    assert status == 409
+    assert isinstance(payload, dict) and "already in progress" in payload["error"]
+
+
+def test_adding_a_watchlist_source(tmp_path: Path) -> None:
+    status, payload = _post(_app(tmp_path), "/api/watchlist", {"source": SPOTIFY, "name": "B"})
+    assert status == 201
+    assert isinstance(payload, dict) and payload["total"] == 1
+
+
+def test_adding_a_bad_source_is_400(tmp_path: Path) -> None:
+    status, payload = _post(_app(tmp_path), "/api/watchlist", {"source": "bicep - glue"})
+    assert status == 400
+    assert isinstance(payload, dict) and "error" in payload
+
+
+def test_malformed_json_body_is_400(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    status, _h, _b = app.handle(
+        "POST",
+        "/api/watchlist",
+        {"Host": "127.0.0.1:8765", "Authorization": f"Bearer {TOKEN}"},
+        b"{not json",
+    )
+    assert status == 400
+
+
+def test_unwatching_a_source(tmp_path: Path) -> None:
+    from urllib.parse import quote
+
+    app = _app(tmp_path)
+    _post(app, "/api/watchlist", {"source": SPOTIFY, "name": "Bangers"})
+    status, _h, body = app.handle(
+        "DELETE",
+        f"/api/watchlist/{quote(SPOTIFY, safe='')}",
+        {"Host": "127.0.0.1:8765", "Authorization": f"Bearer {TOKEN}"},
+        b"",
+    )
+    assert status == 200
+    assert json.loads(body)["source"] == SPOTIFY
+
+
+def test_enqueueing_a_track(tmp_path: Path) -> None:
+    status, payload = _post(_app(tmp_path), "/api/queue", {"source": "Bicep - Glue"})
+    assert status == 201
+    assert isinstance(payload, dict) and payload["outcome"] in {"queued", "duplicate"}
+
+
+def test_enqueueing_nothing_is_400(tmp_path: Path) -> None:
+    status, _payload = _post(_app(tmp_path), "/api/queue", {"source": "   "})
+    assert status == 400
