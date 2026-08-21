@@ -680,6 +680,13 @@ def _record_index(
         if not files:
             continue
         for file in files:
+            if file.stat().st_size == 0:
+                # sockseek reported Done but wrote nothing (a peer dropped
+                # mid-transfer). Registering the husk buys a row that fails
+                # analysis on every subsequent run, forever.
+                _log.warning("skipping empty download %s", file)
+                failed += 1
+                continue
             track_id = db.upsert_track(
                 content_hash=hash_file(file),
                 filepath=str(file),

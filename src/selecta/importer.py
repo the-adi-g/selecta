@@ -61,8 +61,9 @@ class ImportSummary:
 def collect_audio_files(paths: Iterable[Path]) -> list[Path]:
     """Expand files/directories into a sorted list of audio files.
 
-    Dotfiles and partial-download suffixes are skipped so an in-progress
-    browser download or macOS `._` sidecar never enters the pipeline.
+    Dotfiles, partial-download suffixes, and 0-byte files are skipped so an
+    in-progress browser download, a macOS `._` sidecar, or the husk of a
+    truncated transfer never enters the pipeline.
     """
     out: set[Path] = set()
     for path in paths:
@@ -72,8 +73,15 @@ def collect_audio_files(paths: Iterable[Path]) -> list[Path]:
                 continue
             if file.suffix.lower() in PARTIAL_SUFFIXES:
                 continue
-            if file.suffix.lower() in AUDIO_SUFFIXES:
-                out.add(file)
+            if file.suffix.lower() not in AUDIO_SUFFIXES:
+                continue
+            if file.stat().st_size == 0:
+                # A truncated download leaves a 0-byte file that no decoder can
+                # open. Registering it buys a row that fails analysis on every
+                # run forever, so it never enters the pipeline at all.
+                _log.warning("skipping empty file %s", file)
+                continue
+            out.add(file)
     return sorted(out)
 
 

@@ -17,7 +17,9 @@ from selecta.config import Secrets, Settings, WatchlistEntry
 from selecta.db import Database, TrackStatus
 from selecta.hashing import hash_bytes
 from selecta.sync import (
+    IndexEntry,
     SldlError,
+    _record_index,
     detect_platform,
     ensure_sldl,
     index_filename,
@@ -192,6 +194,29 @@ def test_render_invocation_includes_source_and_format(tmp_path: Path) -> None:
     assert "--output-dir" in inv.argv
     assert "--pref-format" in inv.argv
     assert "flac" in inv.argv
+
+
+def test_record_index_rejects_empty_downloads(tmp_path: Path) -> None:
+    """sockseek can report Done having written nothing (peer dropped mid-transfer)."""
+    db = Database.open(":memory:")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "good.flac").write_bytes(b"AUDIO")
+    (out / "husk.flac").write_bytes(b"")
+    entries = [
+        IndexEntry(filepath="good.flac", artist="Bicep", title="Glue", album=None,
+                   state="1", succeeded=True),
+        IndexEntry(filepath="husk.flac", artist="Bicep", title="Opal", album=None,
+                   state="1", succeeded=True),
+    ]
+
+    added, failed, ids = _record_index(
+        db, entries, index_path=out / "i.csv", output_dir=out, playlist_id=None
+    )
+
+    assert added == 1 and failed == 1 and len(ids) == 1
+    assert db.get_track(ids[0]).title == "Glue"
+    assert (out / "husk.flac").exists()  # left on disk; we only decline to register it
 
 
 def test_render_invocation_skips_existing_by_tag(tmp_path: Path) -> None:

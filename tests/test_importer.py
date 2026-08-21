@@ -47,6 +47,14 @@ def test_collect_skips_partials_dotfiles_and_non_audio(tmp_path: Path) -> None:
     assert [f.name for f in files] == ["a.flac", "b.mp3"]
 
 
+def test_collect_skips_empty_files(tmp_path: Path) -> None:
+    # A truncated transfer leaves a 0-byte husk no decoder can open; letting it
+    # in buys a row that fails analysis on every run forever.
+    (tmp_path / "good.flac").write_bytes(b"AUDIO")
+    (tmp_path / "truncated.flac").write_bytes(b"")
+    assert [f.name for f in collect_audio_files([tmp_path])] == ["good.flac"]
+
+
 def test_import_moves_file_into_library_with_channel(tmp_path: Path) -> None:
     db = Database.open(":memory:")
     settings = _settings(tmp_path)
