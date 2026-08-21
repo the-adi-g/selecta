@@ -21,12 +21,9 @@ from selecta.config import (
     AppPaths,
     ConfigError,
     Settings,
-    WatchlistEntry,
-    add_watchlist_entry,
     load_secrets,
     load_settings,
     load_watchlist,
-    remove_watchlist_entry,
     resolve_paths,
 )
 from selecta.db import Database, QueueStatus, SourceChannel, TrackStatus
@@ -377,27 +374,21 @@ def add(
     """Watch a source: it is re-polled and downloaded on every run."""
     from rich.panel import Panel
 
-    from selecta.feeds import canonical_source, is_feed_source
+    from selecta.sources import SourceError, add_source
 
     app_ctx = _ctx(ctx)
-    if not is_feed_source(source):
-        console.print(
-            f"[red]Not a watchable source.[/red] The watchlist holds Spotify playlist URLs\n"
-            f"and local .txt lists (one 'Artist - Title' per line) that are re-polled every\n"
-            f"run. For a single track or an 'artist - title' search, use:\n"
-            f"  [bold]{APP_NAME} enqueue \"{source}\"[/bold]"
-        )
-        raise typer.Exit(code=2)
-    resolved = canonical_source(source)
-    if resolved.endswith(".txt") and not Path(resolved).is_file():
-        console.print(f"[red]Local list not found:[/red] {resolved}")
-        raise typer.Exit(code=2)
-    entry = WatchlistEntry(source=resolved, name=name)
-    watchlist = add_watchlist_entry(app_ctx.paths.config_dir, entry)
+    try:
+        added = add_source(app_ctx.paths.config_dir, source, name=name)
+    except SourceError as exc:
+        # The domain layer says what is wrong; naming the command that *would*
+        # work is front-end-specific, so the hint is added here.
+        console.print(f"[red]{exc}[/red]")
+        console.print(f'  Try: [bold]{APP_NAME} enqueue "{source}"[/bold]')
+        raise typer.Exit(code=2) from None
     console.print(
         Panel.fit(
-            f"[green]Added[/green] {resolved}\n"
-            f"Watching {len(watchlist.entries)} source(s).\n\n"
+            f"[green]Added[/green] {added.source}\n"
+            f"Watching {added.total} source(s).\n\n"
             f"Next: [bold]{APP_NAME} run[/bold] to download, analyze, and tag.",
             title=f"{APP_NAME} add",
         )
@@ -418,48 +409,25 @@ def unwatch(
     deleted upstream is an explicit act: unwatch it, then run ``prune`` if you
     also want the local files gone.
     """
-    from selecta.feeds import canonical_source
+    from selecta.sources import SourceError, unwatch_source
 
     app_ctx = _ctx(ctx)
-    resolved = canonical_source(source)
-    watchlist = load_watchlist(app_ctx.paths.config_dir)
-    entry = next(
-        (
-            e
-            for e in watchlist.entries
-            if e.source == resolved
-            or (e.name or "").strip().lower() == source.strip().lower()
-        ),
-        None,
-    )
-    if entry is not None:
-        watchlist, _removed = remove_watchlist_entry(app_ctx.paths.config_dir, entry.source)
-        console.print(f"[green]Unwatched[/green] {entry.source} "
-                      f"({len(watchlist.entries)} source(s) left).")
-
     with _open_db(app_ctx) as db:
-        found = db.find_playlist(entry.source if entry is not None else resolved)
-        if found is None and entry is None:
-            console.print(
-                f"[red]Unknown source:[/red] {source!r} matches nothing in the watchlist "
-                "or the database. Watched sources:"
-            )
-            for e in watchlist.entries:
-                console.print(f"  • {e.source}" + (f"  ({e.name})" if e.name else ""))
-            raise typer.Exit(code=2)
-        if found is None:
-            console.print("Never polled — no playlist memberships to mark.")
-            return
-        playlist_id, display = found
-        marked = 0
-        for track in db.tracks_in_playlist(playlist_id):
-            db.mark_membership_removed(playlist_id, track.id)
-            marked += 1
-        console.print(
-            f"Marked {marked} track(s) as removed from '{display.strip()}'. "
-            f"They stay on disk — run [bold]{APP_NAME} prune[/bold] to delete the ones "
-            "no other playlist still uses."
-        )
+        try:
+            result = unwatch_source(db, app_ctx.paths.config_dir, source)
+        except SourceError as exc:
+            console.print(f"[red]Unknown source:[/red] {exc}")
+            raise typer.Exit(code=2) from None
+    if result.removed_from_watchlist:
+        console.print(f"[green]Unwatched[/green] {result.source}.")
+    if result.display is None:
+        console.print("Never polled — no playlist memberships to mark.")
+        return
+    console.print(
+        f"Marked {result.marked} track(s) as removed from '{result.display.strip()}'. "
+        f"They stay on disk — run [bold]{APP_NAME} prune[/bold] to delete the ones "
+        "no other playlist still uses."
+    )
 
 
 @app.command()
