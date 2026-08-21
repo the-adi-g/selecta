@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cache
 from logging.handlers import RotatingFileHandler
@@ -29,6 +31,7 @@ from selecta.config import (
 )
 from selecta.db import Database, QueueStatus, SourceChannel, TrackStatus
 from selecta.importer import ImportSummary
+from selecta.locking import AlreadyRunning, pipeline_lock
 from selecta.pipeline import (
     AnalyzeStep,
     DedupStep,
@@ -137,6 +140,17 @@ def _settings(app_ctx: AppContext) -> Settings:
 
 def _open_db(app_ctx: AppContext) -> Database:
     return Database.open(app_ctx.paths.db_path)
+
+
+@contextmanager
+def _exclusive(app_ctx: AppContext) -> Iterator[None]:
+    """Refuse to start when another run — CLI or browser — already holds the lock."""
+    try:
+        with pipeline_lock(app_ctx.paths):
+            yield
+    except AlreadyRunning as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from None
 
 
 # --- Commands -----------------------------------------------------------
@@ -569,7 +583,7 @@ def sync(ctx: typer.Context) -> None:
     """Download missing tracks for each watched playlist via sockseek."""
     app_ctx = _ctx(ctx)
     pipeline_ctx = _context(app_ctx, _settings(app_ctx))
-    with _open_db(app_ctx) as db:
+    with _exclusive(app_ctx), _open_db(app_ctx) as db:
         _render_sync(sync_step(db, pipeline_ctx), pipeline_ctx)
 
 
@@ -577,7 +591,7 @@ def sync(ctx: typer.Context) -> None:
 def dedup(ctx: typer.Context) -> None:
     """Collapse duplicate tracks, keeping the preferred (lossless) copy."""
     app_ctx = _ctx(ctx)
-    with _open_db(app_ctx) as db:
+    with _exclusive(app_ctx), _open_db(app_ctx) as db:
         _render_dedup(dedup_step(db))
 
 
@@ -586,7 +600,7 @@ def analyze(ctx: typer.Context) -> None:
     """Analyze downloaded tracks (BPM, key/Camelot, energy, genre, mood)."""
     app_ctx = _ctx(ctx)
     pipeline_ctx = _context(app_ctx, _settings(app_ctx))
-    with _open_db(app_ctx) as db:
+    with _exclusive(app_ctx), _open_db(app_ctx) as db:
         _render_analyze(analyze_step(db, pipeline_ctx))
 
 
@@ -602,7 +616,7 @@ def tag(
     """Write analysis into file tags (rekordbox-readable fields)."""
     app_ctx = _ctx(ctx)
     pipeline_ctx = _context(app_ctx, _settings(app_ctx))
-    with _open_db(app_ctx) as db:
+    with _exclusive(app_ctx), _open_db(app_ctx) as db:
         _render_tag(tag_step(db, pipeline_ctx, refresh=refresh))
 
 
@@ -718,7 +732,7 @@ def import_cmd(
         console.print(f"[red]Not found:[/red] {', '.join(str(p) for p in missing)}")
         raise typer.Exit(code=2)
 
-    with _open_db(app_ctx) as db:
+    with _exclusive(app_ctx), _open_db(app_ctx) as db:
         summary = import_paths(db, settings, paths, playlist_name=playlist)
         console.print(
             f"Imported {summary.imported} track(s), {summary.duplicates} already in the "
@@ -745,7 +759,7 @@ def scan(ctx: typer.Context) -> None:
     """
     app_ctx = _ctx(ctx)
     settings = _settings(app_ctx)
-    with _open_db(app_ctx) as db:
+    with _exclusive(app_ctx), _open_db(app_ctx) as db:
         summary = scan_step(db, _context(app_ctx, settings))
         if summary is None:
             console.print(f"[yellow]Library not found:[/yellow] {settings.library.path}")
@@ -791,7 +805,7 @@ def prune(
         feed = resolve_feed(source)
         return feed is not None and feed.kind in spotify_kinds
 
-    with _open_db(app_ctx) as db:
+    with _exclusive(app_ctx), _open_db(app_ctx) as db:
         candidates = [
             track
             for track, sources in db.removed_only_tracks()
@@ -881,7 +895,7 @@ def run_all(ctx: typer.Context) -> None:
     pipeline_ctx = _context(app_ctx, _settings(app_ctx))
     # Rendered step by step rather than at the end: a full run can take an hour,
     # and the operator should see each stage land as it happens.
-    with _open_db(app_ctx) as db:
+    with _exclusive(app_ctx), _open_db(app_ctx) as db:
         _render_sync(sync_step(db, pipeline_ctx), pipeline_ctx)
         _render_poll_drain(poll_and_drain_step(db, pipeline_ctx))
         _render_inbox(inbox_step(db, pipeline_ctx))
