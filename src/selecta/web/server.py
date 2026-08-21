@@ -13,8 +13,11 @@ license discipline (an AGPL repo vetting every import) stays a non-issue.
 from __future__ import annotations
 
 import json
+import queue as _queue
 import secrets
-from dataclasses import dataclass
+import threading
+from collections.abc import Iterator
+from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -33,6 +36,18 @@ _HTML = {"Content-Type": "text/html; charset=utf-8"}
 
 # Hosts that count as "us". A cross-origin caller is refused before routing.
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+_SSE = {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+}
+# Long enough to stay quiet on an idle pipeline, short enough that a browser
+# that navigated away is noticed rather than held open forever.
+_SSE_HEARTBEAT_SECONDS = 15.0
+
+# Returned in place of a body when the route streams instead of answering once.
+_STREAM = b"<sse>"
 
 Response = tuple[int, dict[str, str], bytes]
 
@@ -59,6 +74,40 @@ def build_status(db: Database) -> dict[str, Any]:
 
 def _json(status: int, payload: Any) -> Response:
     return status, dict(_JSON), json.dumps(payload).encode("utf-8")
+
+
+def _frame(event: str, data: Any) -> bytes:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n".encode()
+
+
+def sse_frames(app: WebApp, stop: threading.Event) -> Iterator[bytes]:
+    """Current state, then the buffered backlog, then live lines.
+
+    Server-sent events rather than WebSockets: the traffic is one-directional,
+    and this is a few lines of framing over plain HTTP instead of a hand-rolled
+    handshake and frame protocol.
+    """
+    runner = app.runner
+    state = asdict(runner.state()) if runner else {"status": "idle", "step": None, "error": None}
+    yield _frame("state", state)
+    if runner is None:
+        return
+    sub = runner.logs.subscribe()
+    try:
+        for line in runner.logs.lines():
+            yield _frame("log", line)
+        last_state = state
+        while not stop.is_set():
+            try:
+                yield _frame("log", sub.get(timeout=_SSE_HEARTBEAT_SECONDS))
+            except _queue.Empty:
+                yield b": keep-alive\n\n"
+            current = asdict(runner.state())
+            if current != last_state:
+                last_state = current
+                yield _frame("state", current)
+    finally:
+        runner.logs.unsubscribe(sub)
 
 
 @dataclass
@@ -122,6 +171,8 @@ class WebApp:
                 200,
                 {"sources": [{"source": e.source, "name": e.name} for e in watchlist.entries]},
             )
+        if route == "/api/events":
+            return 200, dict(_SSE), _STREAM
         if route == "/api/queue":
             with Database.open(self.paths.db_path) as db:
                 return _json(
@@ -153,12 +204,30 @@ class _Handler(BaseHTTPRequestHandler):
         status, headers, payload = self._app.handle(
             method, self.path, dict(self.headers.items()), body
         )
+        if payload == _STREAM:
+            self._stream(status, headers)
+            return
         self.send_response(status)
         for key, value in headers.items():
             self.send_header(key, value)
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
+
+    def _stream(self, status: int, headers: dict[str, str]) -> None:
+        self.send_response(status)
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.end_headers()
+        stop = threading.Event()
+        try:
+            for chunk in sse_frames(self._app, stop):
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the browser navigated away; nothing to report
+        finally:
+            stop.set()
 
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler's contract
         self._dispatch("GET")

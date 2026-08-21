@@ -94,3 +94,30 @@ def test_queue_is_listed(tmp_path: Path) -> None:
     status, payload = _get(_app(tmp_path), "/api/queue")
     assert status == 200
     assert isinstance(payload, dict) and payload["pending"] == []
+
+
+def test_sse_replays_state_then_backlog(tmp_path: Path) -> None:
+    import threading
+
+    from selecta.web.runner import JobRunner
+    from selecta.web.server import sse_frames
+
+    app = _app(tmp_path)
+    app.runner = JobRunner(app.paths, lambda _step: None)
+    app.runner.logs.append("hello from the pipeline")
+    stop = threading.Event()
+    frames = sse_frames(app, stop)
+    assert next(frames).startswith(b"event: state")      # current job state first
+    assert b"hello from the pipeline" in next(frames)    # then the buffered backlog
+    stop.set()
+    frames.close()
+
+
+def test_sse_without_a_runner_yields_only_state(tmp_path: Path) -> None:
+    import threading
+
+    from selecta.web.server import sse_frames
+
+    stop = threading.Event()
+    frames = list(sse_frames(_app(tmp_path), stop))
+    assert len(frames) == 1 and b'"idle"' in frames[0]
