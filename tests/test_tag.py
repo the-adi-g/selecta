@@ -20,6 +20,7 @@ from selecta.config import Settings
 from selecta.db import Database, TrackStatus
 from selecta.tag import (
     DEFAULT_GENRE_VOCAB,
+    NO_PLAYLIST_COMMENT,
     TagError,
     TagValues,
     map_vocab,
@@ -45,9 +46,17 @@ def test_tagvalues_key_field_prefers_camelot() -> None:
 
 def test_tagvalues_comment_is_lean() -> None:
     # Key/Camelot live in the key field, energy in the rating — the comment
-    # carries only what has no other home (source playlists).
-    assert TagValues(key="Am", camelot="8A", energy=7).comment is None
-    assert TagValues().comment is None
+    # carries only what has no other home (where the track came from).
+    assert "8A" not in (TagValues(key="Am", camelot="8A", energy=7).comment or "")
+
+
+def test_comment_marks_tracks_that_came_from_no_playlist() -> None:
+    """An empty Comment is invisible to a rekordbox Intelligent Playlist, so
+    'no playlist' has to be said out loud rather than left blank."""
+    assert TagValues().comment == NO_PLAYLIST_COMMENT
+    assert TagValues(key="Am", camelot="8A").comment == NO_PLAYLIST_COMMENT
+    # Every track ends up filterable on Comments, one way or the other.
+    assert TagValues(playlists=("Inbox",)).comment != NO_PLAYLIST_COMMENT
 
 
 def test_tagvalues_rating_is_energy() -> None:

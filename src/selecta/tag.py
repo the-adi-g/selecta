@@ -16,6 +16,7 @@ _log = logging.getLogger(__name__)
 
 
 __all__ = [
+    "NO_PLAYLIST_COMMENT",
     "DEFAULT_GENRE_VOCAB",
     "DEFAULT_MOOD_VOCAB",
     "TagError",
@@ -78,6 +79,13 @@ def map_vocab(label: str | None, vocab: dict[str, str]) -> str | None:
 # --- The value bundle written to a file ---------------------------------
 
 
+# What the Comment says for a track in no playlist: manual imports, and
+# anything whose playlist was unwatched or deleted upstream. A literal marker
+# beats an empty field because "Comments contains" is the only handle
+# rekordbox Intelligent Playlists give us.
+NO_PLAYLIST_COMMENT = "No playlist"
+
+
 @dataclass(frozen=True)
 class TagValues:
     bpm: float | None = None
@@ -102,16 +110,20 @@ class TagValues:
         return max(1, min(5, (self.energy + 1) // 2 if self.energy > 5 else self.energy))
 
     @property
-    def comment(self) -> str | None:
+    def comment(self) -> str:
         """Lean by design: only what no other field carries.
 
         Key/Camelot live in the key field, energy in the star rating, mood in
-        Grouping — the comment carries just the source playlists, because
+        Grouping — the comment carries just where the track came from, because
         rekordbox Intelligent Playlists can filter Comments but not Grouping.
+
+        A track belonging to no playlist says so rather than leaving the field
+        empty: an empty Comment cannot be matched by any Intelligent Playlist
+        condition, which made a third of a real library unsortable.
         """
         if self.playlists:
             return "From " + ", ".join(self.playlists)
-        return None
+        return NO_PLAYLIST_COMMENT
 
 
 # --- Format-aware writers -----------------------------------------------
