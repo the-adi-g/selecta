@@ -24,9 +24,7 @@ sync:
 analysis:
   bpm: true
   key: true
-  energy: true
   genre: true
-  mood: true
   # keyfinder (keyfinder-cli subprocess, default) | essentia (built-in fallback)
   key_backend: keyfinder
   # Bump to force re-analysis of everything.
@@ -43,6 +41,5 @@ tagging:
   # built-in defaults, so you only list overrides.
   genre_vocab: {}
     # e.g. "liquid funk": DnB
-  mood_vocab: {}
     # e.g. "party": Peak
 

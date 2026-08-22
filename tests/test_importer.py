@@ -155,8 +155,7 @@ def test_import_cli_end_to_end(tmp_path: Path) -> None:
     config.mkdir()
     (config / "settings.yaml").write_text(
         f"library:\n  path: {tmp_path / 'lib'}\n"
-        "analysis:\n  bpm: false\n  key: false\n  genre: false\n  mood: false\n"
-        "  energy: false\n",
+        "analysis:\n  bpm: false\n  key: false\n  genre: false\n",
         encoding="utf-8",
     )
     flags = ["--config", str(config), "--data", str(data)]

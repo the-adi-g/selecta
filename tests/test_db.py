@@ -69,12 +69,12 @@ def test_status_transitions_and_counts(db: Database) -> None:
 
 def test_record_and_get_analysis(db: Database) -> None:
     tid = db.upsert_track(content_hash="a", filepath="/a")
-    db.record_analysis(tid, analyzer_version="1", bpm=128.0, camelot="8A", energy=7)
+    db.record_analysis(tid, analyzer_version="1", bpm=128.0, camelot="8A", genre="House")
     got = db.get_analysis(tid)
     assert got is not None
-    assert got.bpm == 128.0 and got.camelot == "8A" and got.energy == 7
+    assert got.bpm == 128.0 and got.camelot == "8A" and got.genre == "House"
     # One row per track; re-recording replaces.
-    db.record_analysis(tid, analyzer_version="1", bpm=130.0, energy=8)
+    db.record_analysis(tid, analyzer_version="1", bpm=130.0)
     again = db.get_analysis(tid)
     assert again is not None and again.bpm == 130.0
     assert db.conn.execute("SELECT COUNT(*) FROM analysis").fetchone()[0] == 1
@@ -136,8 +136,8 @@ def test_on_disk_db_creates_parent_dir(tmp_path: Path) -> None:
     assert db_path.exists()
 
 
-def test_energy_scale_migration_collapses_legacy_values() -> None:
-    # Simulate a pre-m6 database: insert a 1-10 energy, then re-run migrate.
+def test_migrations_drop_the_retired_analysis_columns() -> None:
+    """energy/mood/danceability are gone; a legacy database must land there too."""
     from selecta.db import _MIGRATIONS, connect, migrate
 
     conn = connect(":memory:")
@@ -150,7 +150,11 @@ def test_energy_scale_migration_collapses_legacy_values() -> None:
     conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
     conn.execute("INSERT INTO schema_version (version) VALUES (5)")
     migrate(conn)
-    assert conn.execute("SELECT energy FROM analysis").fetchone()[0] == 5
+
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(analysis)")}
+    assert not columns & {"energy", "mood", "danceability"}
+    # The row itself survives — only the columns went.
+    assert conn.execute("SELECT COUNT(*) FROM analysis").fetchone()[0] == 1
 
 
 def test_channel_migration_backfills_sync() -> None:

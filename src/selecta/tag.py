@@ -4,10 +4,10 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from selecta import APP_NAME
 from selecta.config import Settings
 from selecta.db import Analysis, Database, TrackStatus
 from selecta.hashing import hash_file
@@ -18,7 +18,6 @@ _log = logging.getLogger(__name__)
 __all__ = [
     "NO_PLAYLIST_COMMENT",
     "DEFAULT_GENRE_VOCAB",
-    "DEFAULT_MOOD_VOCAB",
     "TagError",
     "TagSummary",
     "TagValues",
@@ -53,17 +52,6 @@ DEFAULT_GENRE_VOCAB: dict[str, str] = {
     "breakbeat": "Breaks",
 }
 
-DEFAULT_MOOD_VOCAB: dict[str, str] = {
-    "happy": "Uplifting",
-    "party": "Peak",
-    "aggressive": "Peak",
-    "energetic": "Peak",
-    "relaxed": "Chill",
-    "calm": "Chill",
-    "sad": "Deep",
-    "acoustic": "Organic",
-}
-
 
 def map_vocab(label: str | None, vocab: dict[str, str]) -> str | None:
     """Map a raw label through the controlled vocabulary.
@@ -91,11 +79,8 @@ class TagValues:
     bpm: float | None = None
     key: str | None = None  # musical key (e.g. "Am")
     camelot: str | None = None  # harmonic code (e.g. "8A") -> goes in the key field
-    energy: int | None = None
     genre: str | None = None
-    mood: str | None = None
     playlists: tuple[str, ...] = ()  # source playlist names
-    grouping: str | None = None  # mood + source playlist
 
     @property
     def key_field(self) -> str | None:
@@ -103,19 +88,12 @@ class TagValues:
         return self.camelot or self.key
 
     @property
-    def rating_stars(self) -> int | None:
-        """Energy is the 1-5 star rating (legacy 1-10 values collapse)."""
-        if self.energy is None:
-            return None
-        return max(1, min(5, (self.energy + 1) // 2 if self.energy > 5 else self.energy))
-
-    @property
     def comment(self) -> str:
         """Lean by design: only what no other field carries.
 
-        Key/Camelot live in the key field, energy in the star rating, mood in
-        Grouping — the comment carries just where the track came from, because
-        rekordbox Intelligent Playlists can filter Comments but not Grouping.
+        Key/Camelot live in the key field — the comment carries just where the
+        track came from, because rekordbox Intelligent Playlists can filter
+        Comments but not Grouping.
 
         A track belonging to no playlist says so rather than leaving the field
         empty: an empty Comment cannot be matched by any Intelligent Playlist
@@ -127,6 +105,24 @@ class TagValues:
 
 
 # --- Format-aware writers -----------------------------------------------
+
+
+def _clear_retired(remove: Callable[..., object], keys: tuple[str, ...]) -> None:
+    """Delete tags selecta used to write and no longer does.
+
+    Dropping the write alone would leave every previously-tagged file carrying
+    a stale value forever — a whole library still reading "Deep" in Grouping
+    and 3-4 stars in Rating, with nothing to correct it. Removing the field is
+    part of writing the file, so a ``tag --refresh`` cleans them out.
+
+    ``remove`` is the container's own deleter (``ID3.delall`` or ``dict.pop``);
+    both tolerate a key that is not present, ``pop`` given a default.
+    """
+    for key in keys:
+        try:
+            remove(key, None) if remove.__name__ == "pop" else remove(key)
+        except KeyError:  # pragma: no cover - both deleters are absent-tolerant
+            pass
 
 
 def write_tags(path: Path, values: TagValues) -> None:
@@ -145,17 +141,8 @@ def write_tags(path: Path, values: TagValues) -> None:
     writer(path, values)
 
 
-# POPM uses 0-255; the de-facto star scale most players (and rekordbox's tag
-# reader) understand.
-_POPM_BY_STARS = {1: 51, 2: 102, 3: 153, 4: 204, 5: 255}
-
-# POPM frames are keyed by an "email" naming who set the rating. Ours is the app
-# name, so a rename carries the ratings with it instead of orphaning them.
-_POPM_OWNER = APP_NAME
-
-
 def _write_mp3(path: Path, values: TagValues) -> None:
-    from mutagen.id3 import COMM, GRP1, ID3, POPM, TBPM, TCON, TKEY, ID3NoHeaderError
+    from mutagen.id3 import COMM, ID3, TBPM, TCON, TKEY, ID3NoHeaderError
 
     try:
         tags = ID3(path)
@@ -170,12 +157,7 @@ def _write_mp3(path: Path, values: TagValues) -> None:
         tags.setall("TCON", [TCON(encoding=3, text=values.genre)])
     if values.comment:
         tags.setall("COMM", [COMM(encoding=3, lang="eng", desc="", text=values.comment)])
-    if values.grouping:
-        tags.setall("GRP1", [GRP1(encoding=3, text=values.grouping)])
-    if values.rating_stars is not None:
-        tags.setall(
-            "POPM", [POPM(email=_POPM_OWNER, rating=_POPM_BY_STARS[values.rating_stars])]
-        )
+    _clear_retired(tags.delall, ("GRP1", "POPM"))
     tags.save(path)
 
 
@@ -193,11 +175,7 @@ def _write_vorbis(path: Path, values: TagValues) -> None:
         audio["GENRE"] = values.genre
     if values.comment:
         audio["COMMENT"] = values.comment
-    if values.grouping:
-        audio["GROUPING"] = values.grouping
-    if values.rating_stars is not None:
-        # 0-100 convention (stars * 20) — the widely-read Vorbis rating form.
-        audio["RATING"] = str(values.rating_stars * 20)
+    _clear_retired(audio.pop, ("GROUPING", "RATING"))
     audio.save()
 
 
@@ -214,10 +192,7 @@ def _write_mp4(path: Path, values: TagValues) -> None:
         audio["\xa9gen"] = [values.genre]
     if values.comment:
         audio["\xa9cmt"] = [values.comment]
-    if values.grouping:
-        audio["\xa9grp"] = [values.grouping]
-    if values.rating_stars is not None:
-        audio["rate"] = [values.rating_stars * 20]  # 0-100 scale
+    _clear_retired(audio.pop, ("\xa9grp", "rate"))
     audio.save()
 
 
@@ -235,19 +210,14 @@ def _build_values(
     analysis: Analysis,
     *,
     genre_vocab: dict[str, str],
-    mood_vocab: dict[str, str],
     source_names: list[str],
 ) -> TagValues:
-    mood = map_vocab(analysis.mood, mood_vocab)
     return TagValues(
         bpm=analysis.bpm,
         key=analysis.key,
         camelot=analysis.camelot,
-        energy=analysis.energy,
         genre=map_vocab(analysis.genre, genre_vocab),
-        mood=mood,
         playlists=tuple(n for n in source_names if n),
-        grouping=mood,  # playlists live in the comment (filterable there)
     )
 
 
@@ -260,7 +230,6 @@ def tag_tracks(db: Database, settings: Settings, *, refresh: bool = False) -> Ta
     the tag layout without re-analyzing any audio.
     """
     genre_vocab = {**DEFAULT_GENRE_VOCAB, **settings.tagging.genre_vocab}
-    mood_vocab = {**DEFAULT_MOOD_VOCAB, **settings.tagging.mood_vocab}
     summary = TagSummary()
 
     tracks = db.tracks_by_status(TrackStatus.ANALYZED)
@@ -278,7 +247,6 @@ def tag_tracks(db: Database, settings: Settings, *, refresh: bool = False) -> Ta
             values = _build_values(
                 analysis,
                 genre_vocab=genre_vocab,
-                mood_vocab=mood_vocab,
                 source_names=db.playlist_names_for_track(track.id),
             )
             path = Path(track.filepath)

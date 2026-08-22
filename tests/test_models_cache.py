@@ -13,13 +13,9 @@ import pytest
 
 from selecta.hashing import hash_bytes
 from selecta.models_cache import (
-    AROUSAL_MODEL,
-    DANCEABILITY_MODEL,
     EMBEDDING_MODEL,
     GENRE_METADATA,
     GENRE_MODEL,
-    MOOD_MODELS,
-    MUSICNN_EMBEDDING_MODEL,
     REQUIRED_MODELS,
     ModelCacheError,
     ModelSpec,
@@ -79,10 +75,7 @@ def test_ensure_models_returns_every_name(tmp_path: Path) -> None:
 def test_every_model_the_backend_needs_is_pinned() -> None:
     """A backend asking for an unregistered model would KeyError mid-analysis."""
     registered = {spec.name for spec in REQUIRED_MODELS}
-    needed = {
-        EMBEDDING_MODEL, MUSICNN_EMBEDDING_MODEL, AROUSAL_MODEL,
-        GENRE_MODEL, GENRE_METADATA, DANCEABILITY_MODEL, *MOOD_MODELS,
-    }
+    needed = {EMBEDDING_MODEL, GENRE_MODEL, GENRE_METADATA}
     assert needed <= registered
 
 

@@ -51,7 +51,7 @@ app = typer.Typer(
     name=APP_NAME,
     help=(
         f"{APP_NAME} — automate a DJ music pipeline: Spotify playlists → Soulseek "
-        "download → dedup → analyze (BPM/key/energy/genre/mood) → tag for rekordbox.\n\n"
+        "download → dedup → analyze (BPM/key/genre) → tag for rekordbox.\n\n"
         f"New here? Run '{APP_NAME} guide' for a walkthrough, "
         f"or jump in with '{APP_NAME} init'."
     ),
@@ -171,7 +171,7 @@ def guide() -> None:
 # {APP_NAME} — how it works
 
 **Pipeline:** watch Spotify playlists → download from Soulseek (sockseek) →
-dedup → analyze (BPM, key/Camelot, energy, genre, mood) → write tags →
+dedup → analyze (BPM, key/Camelot, genre) → write tags →
 import into rekordbox (manual, by design).
 
 ## 1. First-time setup
@@ -213,7 +213,7 @@ import into rekordbox (manual, by design).
 ## 4. Into rekordbox
 
 Analysis is written into the files' tags (key in KEY/initialkey, BPM,
-energy + mood in comments/grouping). In rekordbox: import the library
+source playlists in comments). In rekordbox: import the library
 folder, and turn OFF rekordbox's own key analysis so your tags win.
 See `docs/analysis.md`.
 
@@ -639,7 +639,7 @@ def dedup(ctx: typer.Context) -> None:
 
 @app.command()
 def analyze(ctx: typer.Context) -> None:
-    """Analyze downloaded tracks (BPM, key/Camelot, energy, genre, mood)."""
+    """Analyze downloaded tracks (BPM, key/Camelot, genre)."""
     app_ctx = _ctx(ctx)
     pipeline_ctx = _context(app_ctx, _settings(app_ctx))
     with _exclusive(app_ctx), _open_db(app_ctx) as db:

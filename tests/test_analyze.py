@@ -1,4 +1,4 @@
-"""Phase 5: Camelot conversion, energy formula, backends, and orchestration.
+"""Phase 5: Camelot conversion, backends, and orchestration.
 
 Essentia is not required for the core suite — the heavy backend is exercised
 only by an opt-in ``native`` test when the library happens to be installed.
@@ -20,8 +20,6 @@ from selecta.analyze import (
     analyze_tracks,
     build_analyzer,
     camelot_for_key,
-    compute_energy,
-    energy_from_arousal,
 )
 from selecta.analyze.keyfinder_backend import KeyfinderCliKey, KeyfinderError
 from selecta.db import Database, TrackStatus
@@ -64,62 +62,6 @@ def test_camelot_rejects_garbage(garbage: str) -> None:
 # --------------------------------------------------------------------------- #
 # Energy formula
 # --------------------------------------------------------------------------- #
-
-
-def test_energy_bounds() -> None:
-    assert compute_energy(loudness_db=-60.0) == 1
-    assert compute_energy() == 1  # no inputs -> floor
-    assert compute_energy(bpm=175, aggressive=1.0, danceability=1.0, loudness_db=-4.0) == 5
-
-
-def test_energy_genre_anchors() -> None:
-    # Soft pop ≈ 1-2, chill house ≈ 3, peak house ≈ 4, hard techno / DnB = 5.
-    soft_pop = compute_energy(bpm=100, aggressive=0.05, danceability=0.6, loudness_db=-9)
-    chill_house = compute_energy(bpm=122, aggressive=0.15, danceability=0.85, loudness_db=-8)
-    peak_house = compute_energy(bpm=128, aggressive=0.45, danceability=0.95, loudness_db=-6.5)
-    hard_techno = compute_energy(bpm=142, aggressive=0.85, danceability=0.95, loudness_db=-5)
-    dnb = compute_energy(bpm=174, aggressive=0.8, danceability=0.85, loudness_db=-6)
-    assert soft_pop <= 2
-    assert chill_house == 3
-    assert peak_house == 4
-    assert hard_techno == 5 and dnb == 5
-
-
-def test_energy_from_arousal_linear_bins() -> None:
-    # Linear 1-9 -> 1-5: boundaries at arousal 2/4/6/8, clamped outside range.
-    assert energy_from_arousal(1.0) == 1
-    assert energy_from_arousal(1.9) == 1
-    assert energy_from_arousal(2.1) == 2
-    assert energy_from_arousal(5.0) == 3
-    assert energy_from_arousal(7.9) == 4
-    assert energy_from_arousal(8.2) == 5
-    assert energy_from_arousal(9.0) == 5
-    assert energy_from_arousal(0.0) == 1  # out-of-range input clamps
-    assert energy_from_arousal(12.0) == 5
-
-
-def test_analyzer_prefers_arousal_over_composite() -> None:
-    class _High:
-        def high_level(self, audio: AudioSource) -> HighLevel:
-            # Composite ingredients scream 5, arousal says low -> arousal wins.
-            return HighLevel(danceability=1.0, aggressive=1.0, arousal=2.5, loudness_db=-4.0)
-
-    result = Analyzer(version="2", high_level=_High()).analyze(Path("x.flac"))
-    assert result.energy == 2
-
-
-def test_analyzer_composite_fallback_without_arousal() -> None:
-    class _High:
-        def high_level(self, audio: AudioSource) -> HighLevel:
-            return HighLevel(danceability=1.0, aggressive=1.0, loudness_db=-4.0)
-
-    result = Analyzer(version="2", high_level=_High()).analyze(Path("x.flac"))
-    assert result.energy == 5
-
-
-def test_energy_renormalizes_missing_components() -> None:
-    # aggressive alone at 1.0 should still reach the top of the scale.
-    assert compute_energy(aggressive=1.0) == 5
 
 
 # --------------------------------------------------------------------------- #
@@ -168,7 +110,7 @@ class _StubKey:
 
 class _StubHigh:
     def high_level(self, audio: AudioSource) -> HighLevel:
-        return HighLevel(genre="house", mood="energetic", danceability=0.8, energy=7)
+        return HighLevel(genre="house")
 
 
 def _stub_analyzer(version: str = "1") -> Analyzer:
@@ -213,7 +155,7 @@ def test_build_analyzer_falls_back_when_keyfinder_missing(
     settings = Settings.model_validate(
         {
             "library": {"path": str(tmp_path)},
-            "analysis": {"bpm": False, "genre": False, "mood": False, "energy": False},
+            "analysis": {"bpm": False, "genre": False},
         }
     )
     with caplog.at_level("WARNING"):
@@ -231,7 +173,7 @@ def test_build_analyzer_wraps_available_keyfinder(
     settings = Settings.model_validate(
         {
             "library": {"path": str(tmp_path)},
-            "analysis": {"bpm": False, "genre": False, "mood": False, "energy": False},
+            "analysis": {"bpm": False, "genre": False},
         }
     )
     analyzer = build_analyzer(settings, models_dir=tmp_path)
@@ -242,7 +184,7 @@ def test_analyzer_composes_all_fields() -> None:
     result = _stub_analyzer().analyze(Path("/x.flac"))
     assert result.bpm == 128.0
     assert result.camelot == "8A"
-    assert result.genre == "house" and result.energy == 7
+    assert result.genre == "house"
 
 
 def test_analyzer_disabled_feature_is_none() -> None:
@@ -304,9 +246,6 @@ def test_analyze_tracks_records_failures(tmp_path: Path) -> None:
 from selecta.analyze.essentia_backend import (  # noqa: E402 - after the heavy-import note
     _genre_label_from_probs,
     _mean_over_patches,
-    _mood_label_from_scores,
-    _positive_prob,
-    _rms_dbfs,
 )
 
 
@@ -325,39 +264,11 @@ def test_genre_label_empty_inputs() -> None:
     assert _genre_label_from_probs([0.5], []) is None
 
 
-def test_mood_winner_strips_prefix() -> None:
-    scores = {"mood_happy": 0.2, "mood_party": 0.9, "mood_sad": 0.1}
-    assert _mood_label_from_scores(scores) == "party"
-
-
-def test_mood_winner_empty() -> None:
-    assert _mood_label_from_scores({}) is None
-
-
-def test_positive_prob_is_first_class() -> None:
-    assert _positive_prob([0.73, 0.27]) == pytest.approx(0.73)
-    assert _positive_prob([]) == 0.0
-
-
-def test_rms_dbfs_ranges() -> None:
-    import numpy as np
-
-    assert _rms_dbfs(np.zeros(1000)) == -90.0  # silence floors
-    full = _rms_dbfs(np.ones(1000))  # constant full-scale -> ~0 dBFS
-    assert -1.0 < full <= 0.0
-
-
 def test_mean_over_patches_reduces_axis0() -> None:
     import numpy as np
 
     out = _mean_over_patches(np.array([[0.0, 1.0], [1.0, 0.0]]))
     assert out.tolist() == [0.5, 0.5]
-
-
-def test_loudness_feeds_energy_composite() -> None:
-    # A loud, danceable track should land somewhere valid on the 1-5 scale.
-    energy = compute_energy(loudness_db=_rms_dbfs([0.5] * 1000), danceability=0.9)
-    assert 1 <= energy <= 5
 
 
 # --------------------------------------------------------------------------- #
@@ -388,12 +299,6 @@ def test_essentia_high_level_on_synthetic_clip(make_clip, tmp_path: Path) -> Non
     clip = make_clip("long.wav", seconds=15.0)
     high = EssentiaModels(tmp_path / "models").high_level(AudioSource(clip))
     assert high.genre is None or isinstance(high.genre, str)
-    assert high.mood is None or isinstance(high.mood, str)
-    assert high.danceability is None or 0.0 <= high.danceability <= 1.0
-    assert high.energy is None  # energy is composed in the Analyzer, not here
-    assert high.arousal is not None and 1.0 <= high.arousal <= 9.0
-    assert high.loudness_db is not None and -90.0 <= high.loudness_db <= 0.0
-    assert energy_from_arousal(high.arousal) in range(1, 6)
 
 
 # --------------------------------------------------------------------------- #
@@ -519,25 +424,16 @@ class _FakeEssentia:
 
         return self._record(np.zeros((3, 8)), **kw)
 
-    def TensorflowPredictMusiCNN(self, **kw: str) -> _FakeAlgorithm:  # noqa: N802
-        import numpy as np
-
-        return self._record(np.zeros((3, 4)), **kw)
-
     def TensorflowPredict2D(self, **kw: str) -> _FakeAlgorithm:  # noqa: N802
         import numpy as np
 
-        from selecta.analyze.essentia_backend import (
-            _EMOTION_OUTPUT,
-            _GENRE_OUTPUT,
-        )
+        from selecta.analyze.essentia_backend import _GENRE_OUTPUT
 
-        if kw["output"] == _EMOTION_OUTPUT:
-            result = np.array([[4.0, 7.0]])  # (valence, arousal)
-        elif kw["output"] == _GENRE_OUTPUT:
-            result = np.array([[0.1, 0.9]])  # second class wins
-        else:
-            result = np.array([[0.7, 0.3]])  # 2-class head, positive first
+        result = (
+            np.array([[0.1, 0.9]])  # second class wins
+            if kw["output"] == _GENRE_OUTPUT
+            else np.array([[0.7, 0.3]])
+        )
         return self._record(result, **kw)
 
 
@@ -569,7 +465,7 @@ def fake_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _FakeEssenti
     return fake
 
 
-def test_high_level_builds_eleven_graphs_for_the_first_track(
+def test_high_level_builds_its_graphs_for_the_first_track(
     fake_models: _FakeEssentia, tmp_path: Path
 ) -> None:
     import numpy as np
@@ -579,16 +475,15 @@ def test_high_level_builds_eleven_graphs_for_the_first_track(
     audio = AudioSource(tmp_path / "a.flac", loader=lambda _p, _r: np.zeros(1000))
     result = EssentiaModels(tmp_path).high_level(audio)
 
-    # 2 embedding extractors + genre + danceability + arousal + 6 mood heads.
-    assert len(fake_models.builds) == 11
+    # EffNet embeddings + the genre head; nothing else survives.
+    assert len(fake_models.builds) == 2
     assert result.genre == "Techno"
-    assert result.arousal == 7.0
 
 
 def test_high_level_reuses_graphs_across_tracks(
     fake_models: _FakeEssentia, tmp_path: Path
 ) -> None:
-    """The whole point: analyzing N tracks must not re-parse N x 11 graphs."""
+    """The whole point: analyzing N tracks must not re-parse the graphs."""
     import numpy as np
 
     from selecta.analyze.essentia_backend import EssentiaModels
@@ -598,8 +493,8 @@ def test_high_level_reuses_graphs_across_tracks(
         audio = AudioSource(tmp_path / name, loader=lambda _p, _r: np.zeros(1000))
         provider.high_level(audio)
 
-    assert len(fake_models.builds) == 11, "graphs must be built once, not once per track"
-    assert len(set(fake_models.builds)) == 11, "each (model, output) pair is distinct"
+    assert len(fake_models.builds) == 2, "graphs must be built once, not once per track"
+    assert len(set(fake_models.builds)) == 2, "each (model, output) pair is distinct"
 
 
 def test_separate_providers_do_not_share_graphs(
@@ -613,4 +508,4 @@ def test_separate_providers_do_not_share_graphs(
     for _ in range(2):
         audio = AudioSource(tmp_path / "a.flac", loader=lambda _p, _r: np.zeros(1000))
         EssentiaModels(tmp_path).high_level(audio)
-    assert len(fake_models.builds) == 22
+    assert len(fake_models.builds) == 4

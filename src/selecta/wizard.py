@@ -195,9 +195,7 @@ sync:
 analysis:
   bpm: true
   key: true
-  energy: true
   genre: true
-  mood: true
   key_backend: {_yaml_scalar(s.analysis.key_backend)}     # keyfinder | essentia
   analyzer_version: {_yaml_scalar(s.analysis.analyzer_version)}   # bump to force re-analysis
 
@@ -208,7 +206,6 @@ schedule:
 tagging:
   # Map raw model labels (lower-cased) to your own DJ vocabulary; merges over defaults.
   genre_vocab: {{}}   # e.g. {{"liquid funk": "DnB"}}
-  mood_vocab: {{}}    # e.g. {{"party": "Peak"}}
 """
     path.write_text(text, encoding="utf-8")
 

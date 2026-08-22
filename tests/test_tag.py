@@ -45,9 +45,9 @@ def test_tagvalues_key_field_prefers_camelot() -> None:
 
 
 def test_tagvalues_comment_is_lean() -> None:
-    # Key/Camelot live in the key field, energy in the rating — the comment
-    # carries only what has no other home (where the track came from).
-    assert "8A" not in (TagValues(key="Am", camelot="8A", energy=7).comment or "")
+    # Key/Camelot live in the key field — the comment carries only what has
+    # no other home (where the track came from).
+    assert "8A" not in TagValues(key="Am", camelot="8A").comment
 
 
 def test_comment_marks_tracks_that_came_from_no_playlist() -> None:
@@ -57,16 +57,6 @@ def test_comment_marks_tracks_that_came_from_no_playlist() -> None:
     assert TagValues(key="Am", camelot="8A").comment == NO_PLAYLIST_COMMENT
     # Every track ends up filterable on Comments, one way or the other.
     assert TagValues(playlists=("Inbox",)).comment != NO_PLAYLIST_COMMENT
-
-
-def test_tagvalues_rating_is_energy() -> None:
-    assert TagValues(energy=1).rating_stars == 1
-    assert TagValues(energy=3).rating_stars == 3
-    assert TagValues(energy=5).rating_stars == 5
-    # legacy 1-10 values collapse rather than clamp
-    assert TagValues(energy=7).rating_stars == 4
-    assert TagValues(energy=10).rating_stars == 5
-    assert TagValues().rating_stars is None
 
 
 # --------------------------------------------------------------------------- #
@@ -85,7 +75,7 @@ def flac_file(tmp_path: Path) -> Path:
 
 
 def test_comment_includes_playlists_for_smart_lists() -> None:
-    values = TagValues(key="Am", camelot="8A", energy=7, playlists=("Inbox", "Peak Hour"))
+    values = TagValues(key="Am", camelot="8A", playlists=("Inbox", "Peak Hour"))
     assert values.comment == "From Inbox, Peak Hour"
 
 
@@ -107,7 +97,7 @@ def test_source_names_are_stripped(flac_file: Path) -> None:
     pid = db.upsert_playlist("https://open.spotify.com/playlist/p", "Bamboo set skeleton ")
     db.add_membership(pid, tid)
     db.set_status(tid, TrackStatus.ANALYZED)
-    db.record_analysis(tid, analyzer_version="1", bpm=128, mood="party")
+    db.record_analysis(tid, analyzer_version="1", bpm=128)
     tag_tracks(db, settings)
     import mutagen
 
@@ -118,8 +108,8 @@ def test_source_names_are_stripped(flac_file: Path) -> None:
 def test_flac_round_trip(flac_file: Path) -> None:
     import mutagen
 
-    values = TagValues(bpm=128.4, key="Am", camelot="8A", energy=4, genre="House",
-                       mood="Peak", playlists=("Inbox",), grouping="Peak")
+    values = TagValues(bpm=128.4, key="Am", camelot="8A", genre="House",
+                       playlists=("Inbox",))
     write_tags(flac_file, values)
 
     audio = mutagen.File(flac_file)
@@ -127,8 +117,24 @@ def test_flac_round_trip(flac_file: Path) -> None:
     assert audio["INITIALKEY"] == ["8A"]  # camelot in key field
     assert audio["GENRE"] == ["House"]
     assert audio["COMMENT"] == ["From Inbox"]
-    assert audio["GROUPING"] == ["Peak"]
-    assert audio["RATING"] == ["80"]  # energy 7 -> 4 stars -> 80/100
+
+
+def test_writing_clears_fields_selecta_retired(flac_file: Path) -> None:
+    """A library tagged before energy/mood were dropped still carries their
+    values; writing has to remove them or nothing ever will."""
+    import mutagen
+
+    stale = mutagen.File(flac_file)
+    stale["GROUPING"] = "Deep"
+    stale["RATING"] = "60"
+    stale.save()
+
+    write_tags(flac_file, TagValues(bpm=128.4, genre="House"))
+
+    audio = mutagen.File(flac_file)
+    assert "GROUPING" not in audio
+    assert "RATING" not in audio
+    assert audio["GENRE"] == ["House"]  # the fields we do own still land
 
 
 def test_flac_tagging_is_idempotent(flac_file: Path) -> None:
@@ -181,8 +187,8 @@ def test_tag_tracks_advances_status_and_groups_source(flac_file: Path) -> None:
     settings = Settings.model_validate({"library": {"path": str(flac_file.parent)}})
     tid = db.upsert_track(content_hash="h", filepath=str(flac_file), artist="Bicep", title="Glue")
     db.set_status(tid, TrackStatus.ANALYZED)
-    db.record_analysis(tid, analyzer_version="1", bpm=128, camelot="8A", energy=3,
-                       genre="deep house", mood="party")
+    db.record_analysis(tid, analyzer_version="1", bpm=128, camelot="8A",
+                       genre="deep house")
     pid = db.upsert_playlist("spotify://p", "Inbox")
     db.add_membership(pid, tid)
 
@@ -192,9 +198,7 @@ def test_tag_tracks_advances_status_and_groups_source(flac_file: Path) -> None:
 
     audio = mutagen.File(flac_file)
     assert audio["GENRE"] == ["House"]  # mapped via vocab
-    assert audio["GROUPING"] == ["Peak"]  # mood only
     assert audio["COMMENT"] == ["From Inbox"]  # playlists (filterable field)
-    assert audio["RATING"] == ["60"]  # energy 6 -> 3 stars
 
 
 # --------------------------------------------------------------------------- #
@@ -218,14 +222,13 @@ def test_mp3_round_trip(make_clip: Callable[..., Path]) -> None:
     import mutagen
 
     mp3 = _encode(make_clip, "track", "libmp3lame", ".mp3")
-    write_tags(mp3, TagValues(bpm=130, key="Am", camelot="8A", energy=4, genre="Techno",
-                              playlists=("Inbox",), grouping="Peak"))
+    write_tags(mp3, TagValues(bpm=130, key="Am", camelot="8A", genre="Techno",
+                              playlists=("Inbox",)))
     audio = mutagen.File(mp3)
     assert audio["TBPM"].text == ["130"]
     assert audio["TKEY"].text == ["8A"]
     assert audio["TCON"].text == ["Techno"]
     assert audio["COMM::eng"].text == ["From Inbox"]
-    assert audio["POPM:selecta"].rating == 204  # energy 8 -> 4 stars
 
 
 @pytest.mark.native
@@ -234,7 +237,7 @@ def test_m4a_round_trip(make_clip: Callable[..., Path]) -> None:
     from mutagen.mp4 import MP4
 
     m4a = _encode(make_clip, "track", "aac", ".m4a")
-    write_tags(m4a, TagValues(bpm=126, camelot="9A", genre="House", grouping="Chill"))
+    write_tags(m4a, TagValues(bpm=126, camelot="9A", genre="House"))
     audio = MP4(m4a)
     assert audio["tmpo"] == [126]
     assert audio["\xa9gen"] == ["House"]
@@ -263,7 +266,7 @@ def test_tagging_refreshes_content_hash(tmp_path: Path) -> None:
         format="flac", status=TrackStatus.ANALYZED,
     )
     db.record_analysis(tid, analyzer_version="2", bpm=124.0, key="Am", camelot="8A",
-                       energy=3, genre="House", mood="party", danceability=0.8)
+                       genre="House")
 
     settings = Settings.model_validate({"library": {"path": str(tmp_path)}})
     summary = tag_tracks(db, settings)
@@ -274,3 +277,14 @@ def test_tagging_refreshes_content_hash(tmp_path: Path) -> None:
     on_disk = hash_file(clip)
     assert track.content_hash == on_disk  # refreshed
     assert on_disk != original_hash  # tags really did change the bytes
+
+
+
+def test_clear_retired_is_absent_tolerant() -> None:
+    """Called on files that never had the fields, so a missing key is normal."""
+    from selecta.tag import _clear_retired
+
+    store: dict[str, str] = {"GROUPING": "Deep", "RATING": "60"}
+    _clear_retired(store.pop, ("GROUPING", "RATING"))
+    assert store == {}
+    _clear_retired(store.pop, ("GROUPING", "RATING"))  # second pass must not raise

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -20,10 +19,9 @@ __all__ = ["EssentiaError", "EssentiaKey", "EssentiaModels", "EssentiaTempo", "l
 _EFFNET_EMBEDDINGS_OUTPUT = "PartitionedCall:1"
 _GENRE_INPUT = "serving_default_model_Placeholder"
 _GENRE_OUTPUT = "PartitionedCall:0"
-_HEAD_INPUT = "model/Placeholder"  # 2-class mood/danceability heads
+_HEAD_INPUT = "model/Placeholder"
 _HEAD_OUTPUT = "model/Softmax"
 _MUSICNN_EMBEDDINGS_OUTPUT = "model/dense/BiasAdd"
-_EMOTION_OUTPUT = "model/Identity"  # regression head: (valence, arousal), 1..9
 
 _MODEL_SAMPLE_RATE = 16000
 
@@ -77,41 +75,6 @@ def _genre_label_from_probs(
     return label.split("---")[-1].strip() or label
 
 
-def _mood_label_from_scores(scores: dict[str, float]) -> str | None:
-    """Given ``{mood_key: positive_probability}``, return the winning mood label.
-
-    The ``mood_`` prefix is stripped so the result lands in the mood vocabulary
-    (``happy``/``party``/``aggressive``/``relaxed``/``sad``/``acoustic``).
-    """
-    if not scores:
-        return None
-    best = max(scores, key=lambda k: scores[k])
-    return best.removeprefix("mood_")
-
-
-def _positive_prob(probs: Sequence[float] | np.ndarray) -> float:
-    """Positive-class probability of a 2-class ``[positive, negative]`` softmax."""
-    return float(probs[0]) if len(probs) else 0.0
-
-
-def _rms_dbfs(samples: Sequence[float] | np.ndarray) -> float:
-    """Full-scale RMS of a [-1, 1] signal in dB (``-inf``-safe, floored at -90).
-
-    Decoded tracks are tens of megabytes of float32. Upcasting the whole array
-    to float64 and then materializing its square would hold ~4x the clip in
-    memory to produce one number, so the sum of squares is accumulated in
-    float64 by einsum without allocating anything proportional to the input.
-    """
-    arr = np.ravel(np.asarray(samples))
-    if arr.size == 0:
-        return -90.0
-    sum_of_squares = float(np.einsum("i,i->", arr, arr, dtype=np.float64))
-    rms = math.sqrt(sum_of_squares / arr.size)
-    if rms <= 1e-9:
-        return -90.0
-    return max(-90.0, 20.0 * math.log10(rms))
-
-
 def _mean_over_patches(predictions: Any) -> np.ndarray:
     """Reduce a (n_patches, n_classes) prediction array to (n_classes,) by mean."""
     arr = np.asarray(predictions, dtype=np.float64)
@@ -144,11 +107,11 @@ class EssentiaKey:
 
 
 class EssentiaModels:
-    """:class:`~selecta.analyze.HighLevelProvider`: genre/mood/danceability/energy.
+    """:class:`~selecta.analyze.HighLevelProvider`: Discogs genre classification.
 
     Requires the cached MTG models (see :mod:`selecta.models_cache`). Mapping of
     raw model labels to the DJ-friendly controlled vocabulary happens at tag
-    time; this provider returns the model's own labels plus a derived energy.
+    time; this provider returns the model's own labels.
     """
 
     def __init__(self, models_dir: Path) -> None:
@@ -157,9 +120,9 @@ class EssentiaModels:
         self._genre_classes: list[str] | None = None
         # Loading a TensorFlow graph costs far more than running it — the EffNet
         # embedding model alone is ~85 MB of .pb to parse, and one track needs
-        # eleven graphs (2 embedding extractors, genre, danceability, arousal,
-        # 6 mood heads). Built once here and reused for every track since the
-        # algorithms hold no per-input state.
+        # two graphs (the EffNet embedding extractor and the genre head). Built
+        # once here and reused for every track since the algorithms hold no
+        # per-input state.
         self._algorithms: dict[tuple[str, str, str], Any] = {}
 
     def _ensure_models(self) -> dict[str, Path]:  # pragma: no cover - requires network
@@ -180,26 +143,10 @@ class EssentiaModels:
     def high_level(self, audio: AudioSource) -> HighLevel:  # pragma: no cover - needs essentia
         es = _import_essentia_standard()
         models = self._ensure_models()
-        samples = audio.samples(_MODEL_SAMPLE_RATE)
-
-        loudness = self._loudness(samples)
-        arousal = self._predict_arousal(es, models, samples)
-        embeddings = self._embeddings(es, models, samples)
+        embeddings = self._embeddings(es, models, audio.samples(_MODEL_SAMPLE_RATE))
         if len(embeddings) == 0:
-            # Clip too short for even one EffNet patch — the heads have nothing
-            # to classify; the Analyzer derives energy from what we do have.
-            return HighLevel(arousal=arousal, loudness_db=loudness)
-        danceability = self._predict_danceability(es, models, embeddings)
-        genre = self._predict_genre(es, models, embeddings)
-        mood_scores = self._predict_mood_scores(es, models, embeddings)
-        return HighLevel(
-            genre=genre,
-            mood=_mood_label_from_scores(mood_scores),
-            danceability=danceability,
-            aggressive=mood_scores.get("mood_aggressive"),
-            arousal=arousal,
-            loudness_db=loudness,
-        )
+            return HighLevel()  # clip too short for even one EffNet patch
+        return HighLevel(genre=self._predict_genre(es, models, embeddings))
 
     # -- Essentia-dependent inference (needs native models) ----------------- #
 
@@ -244,52 +191,3 @@ class EssentiaModels:
         mean = _mean_over_patches(predict(embeddings))
         return _genre_label_from_probs(mean, self._genre_class_labels(models))
 
-    def _predict_mood_scores(  # pragma: no cover
-        self, es: Any, models: dict[str, Path], embeddings: Any
-    ) -> dict[str, float]:
-        from selecta.models_cache import MOOD_MODELS
-
-        scores: dict[str, float] = {}
-        for family in MOOD_MODELS:
-            predict = self._algorithm(
-                es.TensorflowPredict2D, models, family,
-                input_=_HEAD_INPUT, output=_HEAD_OUTPUT,
-            )
-            scores[family] = _positive_prob(_mean_over_patches(predict(embeddings)))
-        return scores
-
-    def _predict_danceability(  # pragma: no cover
-        self, es: Any, models: dict[str, Path], embeddings: Any
-    ) -> float | None:
-        from selecta.models_cache import DANCEABILITY_MODEL
-
-        predict = self._algorithm(
-            es.TensorflowPredict2D, models, DANCEABILITY_MODEL,
-            input_=_HEAD_INPUT, output=_HEAD_OUTPUT,
-        )
-        return _positive_prob(_mean_over_patches(predict(embeddings)))
-
-    def _predict_arousal(  # pragma: no cover
-        self, es: Any, models: dict[str, Path], audio: Any
-    ) -> float | None:
-        """emoMusic arousal (1..9) — runs on MusiCNN embeddings, not EffNet ones."""
-        from selecta.models_cache import AROUSAL_MODEL, MUSICNN_EMBEDDING_MODEL
-
-        extractor = self._algorithm(
-            es.TensorflowPredictMusiCNN,
-            models,
-            MUSICNN_EMBEDDING_MODEL,
-            output=_MUSICNN_EMBEDDINGS_OUTPUT,
-        )
-        embeddings = extractor(audio)
-        if len(embeddings) == 0:
-            return None
-        predict = self._algorithm(
-            es.TensorflowPredict2D, models, AROUSAL_MODEL,
-            input_=_HEAD_INPUT, output=_EMOTION_OUTPUT,
-        )
-        mean = _mean_over_patches(predict(embeddings))  # (valence, arousal)
-        return float(mean[1]) if len(mean) == 2 else None
-
-    def _loudness(self, audio: Any) -> float | None:  # pragma: no cover - trivial wrapper
-        return _rms_dbfs(audio)

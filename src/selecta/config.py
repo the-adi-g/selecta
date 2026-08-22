@@ -128,9 +128,7 @@ class AnalysisSettings(_Strict):
 
     bpm: bool = True
     key: bool = True
-    energy: bool = True
     genre: bool = True
-    mood: bool = True
     key_backend: KeyBackend = "keyfinder"
     analyzer_version: str = Field(
         "2",
@@ -146,7 +144,7 @@ class ScheduleSettings(_Strict):
 
 
 class TaggingSettings(_Strict):
-    """Controlled-vocabulary overrides for genre/mood.
+    """Controlled-vocabulary overrides for genre.
 
     Each maps a *lower-cased* raw model label to a DJ-friendly label. These
     merge over the built-in defaults in :mod:`selecta.tag`, so users refine the
@@ -154,7 +152,6 @@ class TaggingSettings(_Strict):
     """
 
     genre_vocab: dict[str, str] = Field(default_factory=dict)
-    mood_vocab: dict[str, str] = Field(default_factory=dict)
 
 
 class Settings(_Strict):

@@ -27,7 +27,7 @@ for anything missing or misconfigured. Most issues below are also surfaced there
   yourself, or check the pinned release in `src/selecta/sync.py`.
 
 **First `analyze` is slow / downloads a lot**
-: The Essentia models (embedding + genre/mood/danceability heads, ~25 MB) are
+: The Essentia models (embedding + genre head) are
   fetched, checksum-verified, and cached under `<data>/models/` on first run.
   Subsequent runs reuse the cache.
 
@@ -48,7 +48,7 @@ for anything missing or misconfigured. Most issues below are also surfaced there
   that finds nothing new is a no-op. Bump `analysis.analyzer_version` to force
   re-analysis, or delete a track's row to reprocess it.
 
-**Genre/mood/energy are empty but BPM and key are set**
+**Genre is empty but BPM and key are set**
 : The high-level features need the Essentia analysis extra and its models (see
   above). BPM and key can come from lighter backends, so they may populate first.
 

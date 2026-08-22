@@ -10,8 +10,8 @@
 `selecta` is a command-line tool that automates a DJ's collection pipeline. You
 point it at Spotify playlists (or your Liked Songs, a plain `.txt` list, or a
 folder of your own files); it downloads what's missing from Soulseek,
-deduplicates and organizes everything, analyzes BPM / key / energy / genre /
-mood locally, and writes those values into the file tags rekordbox reads. The
+deduplicates and organizes everything, analyzes BPM / key / genre locally, and
+writes those values into the file tags rekordbox reads. The
 only manual step is the final rekordbox import.
 
 It runs unattended on a timer, keeps its state in a local SQLite database, and is
@@ -30,10 +30,10 @@ New here? `selecta guide` walks you through everything.
 - ⬇️ **Soulseek downloads** via the external `sockseek` tool (formerly `sldl`),
   auto-installed at `init` / `doctor` / first sync — including inside Docker.
 - 🧹 **Smart library** — content-hash dedup, prefer-lossless, optional WAV → FLAC.
-- 🔬 **Local analysis** — BPM, musical key → **Camelot**, energy, genre, and mood
+- 🔬 **Local analysis** — BPM, musical key → **Camelot**, and genre
   (Essentia + `keyfinder-cli`, behind pluggable backends). No Spotify audio features.
 - 🏷️ **rekordbox-ready tags** — format-aware writing (MP3/FLAC/M4A) into the exact
-  fields rekordbox exposes as sortable columns; playlist names ride in Grouping.
+  fields rekordbox exposes as sortable columns; playlist names ride in Comments.
 - ♻️ **Idempotent & resumable** — content-hash keyed; safe to re-run any time.
 - 📒 **History & housekeeping** — `selecta history` shows what changed and when;
   opt-in `selecta prune` deletes local files for tracks you removed on Spotify.
@@ -55,10 +55,10 @@ Spotify playlists            selecta enqueue "Artist - Title"
   [ library ]  ── ingest, content-hash, dedup (prefer lossless), wav→flac
                      │
                      ▼
-  [ analyze ]  ── Essentia (BPM, genre, mood, danceability, energy)
+  [ analyze ]  ── Essentia (BPM, genre)
                      │     + keyfinder-cli (key → Camelot, Essentia fallback)
                      ▼
-   [ tag ]   ── mutagen writes BPM / key / energy / genre / mood into files
+   [ tag ]   ── mutagen writes BPM / key / genre / playlists into files
                      │
                      ▼
   tagged library on disk  ──►  (manual)  rekordbox import + "reload tags"
@@ -145,9 +145,9 @@ selecta run         # sync → dedup → analyze → tag
 |---|---|---|
 | `sockseek` (formerly `sldl`) | Soulseek downloader | **Auto-downloaded** (pinned v3.0.5) into `<data>/bin/` at `init`/`doctor`/first sync — it is *not* baked into the Docker image |
 | `ffmpeg` | decode + WAV→FLAC | apt/brew; bundled in Docker; checked by `doctor` |
-| Essentia (`[analysis]` extra) | BPM, genre, mood, danceability, energy | `pip install 'selecta[analysis]'`; bundled in Docker |
+| Essentia (`[analysis]` extra) | BPM, genre | `pip install 'selecta[analysis]'`; bundled in Docker |
 | `keyfinder-cli` | key → Camelot (optional) | `scripts/install-keyfinder.sh`; compiled into the Docker image; falls back to Essentia |
-| Essentia models | genre / mood / danceability | **Auto-fetched** on first analyze, checksum-verified, cached |
+| Essentia models | genre | **Auto-fetched** on first analyze, checksum-verified, cached |
 | Soulseek account | downloads | Your credentials in `.env` (a dedicated account is recommended) |
 | Spotify app (optional) | playlist reading only | Create an app, put ID/secret in `.env` |
 | rekordbox | final library (manual) | You install it on macOS/Windows |
@@ -167,7 +167,7 @@ selecta run         # sync → dedup → analyze → tag
 | `sync` | Download missing tracks via sockseek; upsert tracks + playlist membership. `--source` narrows it to one watched entry, to prioritise a playlist you just added. |
 | `ingest` | Organize already-downloaded tracks into the library (WAV/AIFF→FLAC, rename, prune empty folders) without syncing — how you resume after stopping a run mid-download. |
 | `dedup` | Collapse duplicates (content hash + ISRC + normalized artist/title; prefer lossless). |
-| `analyze` | Compute BPM/key/Camelot/energy/genre/mood for new tracks; cache in SQLite. |
+| `analyze` | Compute BPM/key/Camelot/genre for new tracks; cache in SQLite. |
 | `tag` | Write analysis into file tags (the fields rekordbox reads). |
 | `status` | Counts by status, last sync, backlog, queue. |
 | `serve` | Browser UI on `127.0.0.1:8765` — status, a button per pipeline step, live log, watchlist/queue editing. Prints a URL carrying a token that mutating endpoints require. `--open` launches a browser. |
@@ -214,7 +214,7 @@ Full steps and the field mapping are in [`docs/analysis.md`](docs/analysis.md).
 | Guide | Contents |
 |---|---|
 | [docs/configuration.md](docs/configuration.md) | Every setting, the config layering, and secrets |
-| [docs/analysis.md](docs/analysis.md) | Backends, the energy formula, vocabulary, and the rekordbox tag mapping + import workflow |
+| [docs/analysis.md](docs/analysis.md) | Backends, vocabulary, and the rekordbox tag mapping + import workflow |
 | [docs/spotify.md](docs/spotify.md) | What Spotify is used for and dev-app setup |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Common problems and their fixes |
 

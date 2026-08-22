@@ -30,7 +30,7 @@ class _StubKey:
 
 class _StubHigh:
     def high_level(self, audio: AudioSource) -> HighLevel:
-        return HighLevel(genre="deep house", mood="party", danceability=0.8, energy=7)
+        return HighLevel(genre="deep house")
 
 
 class _StubTempo:
@@ -107,7 +107,6 @@ def test_full_run_sync_mocked(tmp_path: Path) -> None:
     assert audio["BPM"] == ["124"]
     assert audio["INITIALKEY"] == ["8A"]  # camelot in the key field
     assert audio["GENRE"] == ["House"]  # vocab-mapped from "deep house"
-    assert audio["GROUPING"] == ["Peak"]  # mood; playlists ride in the comment
     assert audio["COMMENT"] == ["From Inbox"]
 
     # 6) re-running the back half does no redundant work (idempotent).

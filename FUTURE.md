@@ -6,6 +6,16 @@ of the removed v0.2 features).
 
 - **Telegram listener** — `selecta listen`: a long-poll Telegram bot with a
   chat-ID allowlist that enqueued tracks sent to it on the go (removed in 0.3.0).
+- **Energy and mood, done properly** — both were removed in 0.4.0 because the
+  models were degenerate on a real library: energy only ever produced 3 or 4
+  stars out of 5, and mood answered `sad` for 186 of 188 tracks, so Rating and
+  Grouping sorted nothing while costing nine model downloads and most of the
+  per-track inference. Worth revisiting with a calibrated scale (percentile-rank
+  the raw emoMusic arousal across the library rather than binning it absolutely)
+  and a mood model whose output actually varies. Until then, writing nothing
+  beats writing noise. The schema columns were dropped in migration `_m0008`;
+  the removed code is in git history before that commit.
+
 - **Beatgrid / cue generation** — precompute beatgrids and hot cues instead of
   letting rekordbox do it on import.
 - **Transfer module** — sync the tagged library to the DJ machine (Syncthing /

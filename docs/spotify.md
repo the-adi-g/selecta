@@ -20,7 +20,7 @@ That's it. See [`src/selecta/spotify.py`](../src/selecta/spotify.py).
 - **What it deliberately does NOT use:** `audio-features` / `audio-analysis`.
   Spotify **deprecated** those (and `recommendations`, `related-artists`,
   featured/category playlists, and preview URLs) for new apps in **Nov 2024**.
-  Every audio trait — BPM, key/Camelot, energy, genre, mood — is computed
+  Every audio trait — BPM, key/Camelot, genre — is computed
   **locally** by Essentia/keyfinder instead. This is the key constraint below.
 
 ## Setting up the developer app (5 minutes)
@@ -77,7 +77,7 @@ Things that are practical to build on top of the API:
 - **Cross-playlist dedupe report** — find tracks that appear in many playlists, or
   liked-but-not-in-any-playlist orphans.
 - **Provenance** — every downloaded file already knows which playlist(s) it came
-  from; that can ride into the file's Grouping tag for rekordbox crates.
+  from; that rides into the file's Comments tag for rekordbox crates.
 
 ## Going further
 

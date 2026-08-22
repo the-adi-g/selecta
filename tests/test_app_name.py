@@ -73,8 +73,3 @@ def test_install_hint_tracks_app_name() -> None:
     assert install_hint("analysis") == f"pip install '{APP_NAME}[analysis]'"
 
 
-def test_popm_owner_is_the_app_name() -> None:
-    """Star ratings are keyed by the app name, so a rename carries them along."""
-    from selecta.tag import _POPM_OWNER
-
-    assert _POPM_OWNER == APP_NAME

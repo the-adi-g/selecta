@@ -126,10 +126,7 @@ class Analysis:
     bpm: float | None
     key: str | None
     camelot: str | None
-    energy: int | None
     genre: str | None
-    mood: str | None
-    danceability: float | None
     analyzer_version: str
     analyzed_at: str
 
@@ -323,6 +320,19 @@ def _m0007_channel_and_events() -> tuple[str, ...]:
         )
         """,
         "CREATE INDEX idx_events_at ON events(at)",
+    )
+
+
+@_migration
+def _m0008_drop_energy_and_mood() -> tuple[str, ...]:
+    # Both models were degenerate on a real library: energy only ever produced
+    # 3 or 4 of 5, and mood answered "sad" for 186 of 188 tracks. Neither could
+    # sort anything, and both cost a model download plus inference per track.
+    # See FUTURE.md — the idea returns when there is a signal worth storing.
+    return (
+        "ALTER TABLE analysis DROP COLUMN energy",
+        "ALTER TABLE analysis DROP COLUMN mood",
+        "ALTER TABLE analysis DROP COLUMN danceability",
     )
 
 
@@ -643,26 +653,22 @@ class Database:
         bpm: float | None = None,
         key: str | None = None,
         camelot: str | None = None,
-        energy: int | None = None,
         genre: str | None = None,
-        mood: str | None = None,
-        danceability: float | None = None,
     ) -> None:
         """Insert/replace the single analysis row for a track."""
         self.conn.execute(
             """
-            INSERT INTO analysis (track_id, bpm, key, camelot, energy, genre, mood,
-                                  danceability, analyzer_version, analyzed_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO analysis (track_id, bpm, key, camelot, genre,
+                                  analyzer_version, analyzed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(track_id) DO UPDATE SET
                 bpm = excluded.bpm, key = excluded.key, camelot = excluded.camelot,
-                energy = excluded.energy, genre = excluded.genre, mood = excluded.mood,
-                danceability = excluded.danceability,
+                genre = excluded.genre,
                 analyzer_version = excluded.analyzer_version,
                 analyzed_at = excluded.analyzed_at
             """,
             (
-                track_id, bpm, key, camelot, energy, genre, mood, danceability,
+                track_id, bpm, key, camelot, genre,
                 analyzer_version, _utcnow(),
             ),
         )

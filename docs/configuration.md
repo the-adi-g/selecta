@@ -41,9 +41,7 @@ sync:
 analysis:
   bpm: true
   key: true
-  energy: true
   genre: true
-  mood: true
   key_backend: keyfinder       # keyfinder | essentia (keyfinder falls back to essentia)
   analyzer_version: "1"        # bump to force re-analysis
 
@@ -53,7 +51,6 @@ schedule:
 
 tagging:
   genre_vocab: {}              # lower-cased raw label -> DJ label (merges over defaults)
-  mood_vocab: {}
 ```
 
 Unknown keys are rejected with a clear error (typos surface loudly). A missing

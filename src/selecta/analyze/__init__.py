@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Pluggable audio analysis: provider protocols, Camelot, energy, orchestration."""
+"""Pluggable audio analysis: provider protocols, Camelot, orchestration."""
 
 from __future__ import annotations
 
@@ -30,8 +30,6 @@ __all__ = [
     "analyze_tracks",
     "build_analyzer",
     "camelot_for_key",
-    "compute_energy",
-    "energy_from_arousal",
 ]
 
 
@@ -47,12 +45,6 @@ class KeyResult:
 @dataclass(frozen=True)
 class HighLevel:
     genre: str | None = None
-    mood: str | None = None
-    danceability: float | None = None
-    aggressive: float | None = None  # mood_aggressive positive probability, 0..1
-    arousal: float | None = None  # emoMusic arousal regression, 1..9
-    loudness_db: float | None = None  # RMS dBFS of the whole track
-    energy: int | None = None
 
 
 @dataclass(frozen=True)
@@ -61,10 +53,7 @@ class AnalysisResult:
     bpm: float | None = None
     key: str | None = None
     camelot: str | None = None
-    energy: int | None = None
     genre: str | None = None
-    mood: str | None = None
-    danceability: float | None = None
 
 
 # --- The unit of work handed to every backend ---------------------------
@@ -198,58 +187,6 @@ def camelot_for_key(text: str) -> str | None:
     return _CAMELOT.get(parsed)
 
 
-# --- Energy composite (documented in docs/analysis.md) ------------------
-
-
-def _clamp01(x: float) -> float:
-    return max(0.0, min(1.0, x))
-
-
-def compute_energy(
-    *,
-    bpm: float | None = None,
-    loudness_db: float | None = None,
-    danceability: float | None = None,
-    aggressive: float | None = None,
-) -> int:
-    """Genre-anchored 1–5 energy: a soft pop song ≈ 1, hard techno/DnB ≈ 5.
-
-    Loudness alone can't separate those (everything modern is mastered loud),
-    so tempo and the mood_aggressive probability carry most of the weight,
-    with loudness normalized to the club window (−16…−4 dBFS) as a tiebreak.
-    Each input is 0..1-normalized then weighted; missing inputs drop out and
-    the remaining weights renormalize. The score maps onto 1–5 via fixed
-    thresholds tuned to those anchors.
-    """
-    components: list[tuple[float, float]] = []  # (value0to1, weight)
-    if bpm is not None:
-        components.append((_clamp01((bpm - 85.0) / 90.0), 0.35))  # 85 → 0, 175+ → 1
-    if aggressive is not None:
-        components.append((_clamp01(aggressive), 0.30))
-    if danceability is not None:
-        components.append((_clamp01(danceability), 0.20))
-    if loudness_db is not None:
-        components.append((_clamp01((loudness_db + 16.0) / 12.0), 0.15))
-
-    if not components:
-        return 1
-    total_weight = sum(w for _, w in components)
-    score = sum(v * w for v, w in components) / total_weight  # 0..1
-    for threshold, energy in ((0.22, 1), (0.38, 2), (0.54, 3), (0.70, 4)):
-        if score <= threshold:
-            return energy
-    return 5
-
-
-def energy_from_arousal(arousal: float) -> int:
-    """Map the emoMusic arousal regression (1-9) linearly onto 1-5 stars.
-
-    Plain linear binning (boundaries at arousal 2/4/6/8) — deliberately
-    uncalibrated so the model's raw opinion is visible; rescale later if the
-    library's distribution warrants it.
-    """
-    return max(1, min(5, 1 + int((arousal - 1.0) / 2.0 + 0.5)))
-
 
 # --- Composed analyzer --------------------------------------------------
 
@@ -275,31 +212,12 @@ class Analyzer:
         bpm = self.tempo.tempo(audio) if self.tempo is not None else None
         key_result = self.key.key(audio) if self.key is not None else None
         high = self.high_level.high_level(audio) if self.high_level is not None else None
-        # Energy is composed here: a backend-supplied value wins, then the
-        # arousal model, then the ingredient composite (needs BPM from the
-        # tempo provider, so it cannot live inside the high-level backend).
-        energy: int | None = None
-        if high is not None:
-            if high.energy is not None:
-                energy = high.energy
-            elif high.arousal is not None:
-                energy = energy_from_arousal(high.arousal)
-            else:
-                energy = compute_energy(
-                    bpm=bpm,
-                    loudness_db=high.loudness_db,
-                    danceability=high.danceability,
-                    aggressive=high.aggressive,
-                )
         return AnalysisResult(
             analyzer_version=self.version,
             bpm=bpm,
             key=key_result.key if key_result else None,
             camelot=key_result.camelot if key_result else None,
-            energy=energy,
             genre=high.genre if high else None,
-            mood=high.mood if high else None,
-            danceability=high.danceability if high else None,
         )
 
 
@@ -372,7 +290,7 @@ def build_analyzer(settings: Settings, *, models_dir: Path) -> Analyzer:
                 key = _essentia_key_factory()
         else:
             key = _essentia_key_factory()
-    if wanted.genre or wanted.mood or wanted.energy:
+    if wanted.genre:
         from selecta.analyze.essentia_backend import EssentiaModels
 
         high_level = EssentiaModels(models_dir)
@@ -413,16 +331,12 @@ def analyze_tracks(db: Database, analyzer: Analyzer) -> AnalyzeSummary:
             bpm=result.bpm,
             key=result.key,
             camelot=result.camelot,
-            energy=result.energy,
             genre=result.genre,
-            mood=result.mood,
-            danceability=result.danceability,
         )
         db.set_status(track.id, TrackStatus.ANALYZED)
         _log.debug(
-            "analyzed %s - %s: bpm=%s key=%s energy=%s genre=%s",
-            track.artist, track.title, result.bpm, result.camelot,
-            result.energy, result.genre,
+            "analyzed %s - %s: bpm=%s key=%s genre=%s",
+            track.artist, track.title, result.bpm, result.camelot, result.genre,
         )
         summary.analyzed += 1
     return summary

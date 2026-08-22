@@ -38,12 +38,18 @@ def test_docs_pages_exist_with_headings() -> None:
         assert (ROOT / rel).read_text().startswith(heading), rel
 
 
-def test_analysis_doc_documents_energy_formula() -> None:
+def test_analysis_doc_documents_the_tag_mapping() -> None:
     text = (ROOT / "docs" / "analysis.md").read_text()
-    assert "arousal" in text  # the primary model-based energy source
-    assert "energy_from_arousal" in text
-    assert "loudness_db + 16" in text  # the fallback composite's club window
+    assert "Camelot" in text  # key handling is the doc's core subject
+    assert "genre_vocab" in text  # the controlled vocabulary hook
     assert "Reload Tags" in text  # rekordbox workflow merged in
+
+
+def test_analysis_doc_explains_why_energy_and_mood_went() -> None:
+    """A reader finding no energy/mood must learn it was deliberate, not missing."""
+    text = (ROOT / "docs" / "analysis.md").read_text()
+    assert "Retired: energy and mood" in text
+    assert "FUTURE.md" in text
 
 
 def test_future_holds_removed_features() -> None:
