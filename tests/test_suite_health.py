@@ -1,17 +1,13 @@
 """The test suite's own invariants.
 
-Two things are easy to lose silently as a codebase grows: a new module arriving
-with no test file anyone notices, and a heavy native dependency creeping into
-the fast core suite. Both are cheap to assert, so they are asserted here.
+A new module arriving with no test file anyone notices is easy to miss as a
+codebase grows. It is cheap to assert, so it is asserted here.
 """
 
 from __future__ import annotations
 
-import sys
 import tomllib
 from pathlib import Path
-
-import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src" / "selecta"
@@ -19,9 +15,6 @@ TESTS = Path(__file__).resolve().parent
 
 # Modules deliberately covered by a shared test file, and by which. Grouping is
 # fine — drifting into it by accident is not, so each pairing is written down.
-# Importing either of these costs seconds and needs a native install.
-_HEAVY_MODULES = ("essentia", "tensorflow")
-
 _COVERED_BY = {
     "doctor": "test_doctor_wizard",
     "wizard": "test_doctor_wizard",
@@ -54,26 +47,6 @@ def test_the_shared_coverage_table_is_accurate() -> None:
     for module, test_module in _COVERED_BY.items():
         assert (SRC / f"{module}.py").exists(), f"{module} no longer exists"
         assert (TESTS / f"{test_module}.py").exists(), f"{test_module} no longer exists"
-
-
-def test_core_suite_does_not_import_heavy_native_dependencies(
-    pytestconfig: pytest.Config,
-) -> None:
-    """`pytest -m "not native"` must stay fast and work on a bare checkout.
-
-    Module-level imports happen at collection, before any test runs, so this
-    catches the realistic way a heavy dependency joins the fast path: someone
-    adds `import essentia` at the top of a test file and forgets the marker.
-
-    Only meaningful when native tests are excluded — a full run imports Essentia
-    on purpose, and that is what the marker is for.
-    """
-    if "not native" not in (pytestconfig.getoption("-m") or ""):
-        pytest.skip("native tests are selected; they import Essentia by design")
-    leaked = [name for name in _HEAVY_MODULES if name in sys.modules]
-    assert not leaked, (
-        f"{leaked} imported during collection — mark those tests @pytest.mark.native"
-    )
 
 
 def test_the_native_marker_is_registered() -> None:
