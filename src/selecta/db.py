@@ -16,7 +16,6 @@ from typing import Any
 _log = logging.getLogger(__name__)
 
 __all__ = [
-    "Analysis",
     "Database",
     "QueueItem",
     "QueueStatus",
@@ -118,17 +117,6 @@ class Event:
     title: str | None
     artist: str | None
     detail: str | None
-
-
-@dataclass(frozen=True)
-class Analysis:
-    track_id: int
-    bpm: float | None
-    key: str | None
-    camelot: str | None
-    genre: str | None
-    analyzer_version: str
-    analyzed_at: str
 
 
 @dataclass(frozen=True)
@@ -334,6 +322,13 @@ def _m0008_drop_energy_and_mood() -> tuple[str, ...]:
         "ALTER TABLE analysis DROP COLUMN mood",
         "ALTER TABLE analysis DROP COLUMN danceability",
     )
+
+
+@_migration
+def _m0009_drop_analysis() -> tuple[str, ...]:
+    # Audio analysis (BPM/key/genre) left the project: selecta is a Spotify
+    # downloader now, and the tags it writes come from Spotify metadata.
+    return ("DROP TABLE analysis",)
 
 
 # --- Connection + migration ---------------------------------------------
@@ -642,58 +637,6 @@ class Database:
         for row in self.conn.execute("SELECT status, COUNT(*) AS n FROM tracks GROUP BY status"):
             counts[row["status"]] = int(row["n"])
         return counts
-
-    # -- analysis --------------------------------------------------------- #
-
-    def record_analysis(
-        self,
-        track_id: int,
-        *,
-        analyzer_version: str,
-        bpm: float | None = None,
-        key: str | None = None,
-        camelot: str | None = None,
-        genre: str | None = None,
-    ) -> None:
-        """Insert/replace the single analysis row for a track."""
-        self.conn.execute(
-            """
-            INSERT INTO analysis (track_id, bpm, key, camelot, genre,
-                                  analyzer_version, analyzed_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(track_id) DO UPDATE SET
-                bpm = excluded.bpm, key = excluded.key, camelot = excluded.camelot,
-                genre = excluded.genre,
-                analyzer_version = excluded.analyzer_version,
-                analyzed_at = excluded.analyzed_at
-            """,
-            (
-                track_id, bpm, key, camelot, genre,
-                analyzer_version, _utcnow(),
-            ),
-        )
-        self._commit()
-
-    def get_analysis(self, track_id: int) -> Analysis | None:
-        row = self.conn.execute(
-            "SELECT * FROM analysis WHERE track_id = ?", (track_id,)
-        ).fetchone()
-        return _to_analysis(row)
-
-    def tracks_needing_analysis(self, analyzer_version: str) -> list[Track]:
-        """Downloaded tracks, plus any whose analysis predates the current version."""
-        rows = self.conn.execute(
-            """
-            SELECT t.* FROM tracks t
-            LEFT JOIN analysis a ON a.track_id = t.id
-            WHERE t.status = ?
-               OR a.track_id IS NULL
-               OR a.analyzer_version != ?
-            ORDER BY t.id
-            """,
-            (TrackStatus.DOWNLOADED.value, analyzer_version),
-        ).fetchall()
-        return [t for t in (_to_track(r) for r in rows) if t is not None]
 
     # -- playlists / membership ------------------------------------------ #
 
@@ -1021,11 +964,6 @@ def _to_track_from_dict(d: dict[str, Any]) -> Track:
 def _to_track(row: sqlite3.Row | None) -> Track | None:
     d = _row(row)
     return Track(**d) if d is not None else None
-
-
-def _to_analysis(row: sqlite3.Row | None) -> Analysis | None:
-    d = _row(row)
-    return Analysis(**d) if d is not None else None
 
 
 def _to_sync_run(row: sqlite3.Row | None) -> SyncRun | None:

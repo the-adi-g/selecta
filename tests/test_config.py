@@ -31,7 +31,7 @@ def config_dir(tmp_path: Path) -> Path:
 def test_example_settings_load(config_dir: Path) -> None:
     settings = load_settings(config_dir, env={})
     assert settings.library.path == Path("/data/library")
-    assert settings.analysis.key_backend == "keyfinder"
+    assert settings.sync.preferred_format == "flac"
     # Defaults fill in anything the file omits.
     assert settings.schedule.interval_minutes == 360
 
@@ -54,9 +54,9 @@ def test_env_overrides_file_overrides_default(config_dir: Path) -> None:
 
 
 def test_env_can_override_nested_bool(config_dir: Path) -> None:
-    env = {f"{APP_NAME.upper()}_ANALYSIS__BPM": "false"}
+    env = {f"{APP_NAME.upper()}_LIBRARY__TRANSCODE_TO_FLAC": "false"}
     settings = load_settings(config_dir, env=env)
-    assert settings.analysis.bpm is False
+    assert settings.library.transcode_to_flac is False
 
 
 def test_missing_required_library_path_is_clear_error(tmp_path: Path) -> None:
@@ -69,11 +69,11 @@ def test_missing_required_library_path_is_clear_error(tmp_path: Path) -> None:
 
 def test_invalid_enum_is_clear_error(tmp_path: Path) -> None:
     (tmp_path / "settings.yaml").write_text(
-        "library:\n  path: /m\nanalysis:\n  key_backend: banana\n", encoding="utf-8"
+        "library:\n  path: /m\nschedule:\n  mode: banana\n", encoding="utf-8"
     )
     with pytest.raises(ConfigError) as exc:
         load_settings(tmp_path, env={})
-    assert "analysis.key_backend" in str(exc.value)
+    assert "schedule.mode" in str(exc.value)
 
 
 def test_unknown_key_is_rejected(tmp_path: Path) -> None:

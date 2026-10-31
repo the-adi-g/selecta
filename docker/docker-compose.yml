@@ -8,14 +8,13 @@
 #   2. Put a settings.yaml + watchlist.yaml in ./config (or run `selecta init` once).
 #   3. docker compose run --rm selecta run
 #
-# The SQLite db, downloaded sldl binary, model cache, and the library all live
+# The SQLite db, downloaded sldl binary, and the library all live
 # under the mounted ./data volume so they survive container rebuilds. Your
 # organised library ends up at ./data/library on the host (point rekordbox there).
 #
-# NOTE: the image is pinned to linux/amd64. Essentia (essentia-tensorflow) has no
-# Linux-ARM wheel, so on Apple Silicon Macs this runs under Docker Desktop's
-# amd64 emulation — slower analysis, but it works everywhere without a native
-# toolchain.
+# NOTE: the image is pinned to linux/amd64. sockseek publishes no linux-arm64
+# build, so on Apple Silicon Macs this runs under Docker Desktop's amd64
+# emulation — it works everywhere without a native toolchain.
 services:
   selecta:
     build:

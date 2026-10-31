@@ -8,19 +8,19 @@ build-backend = "hatchling.build"
 [project]
 name = "selecta"
 version = "0.3.0"
-description = "Automate a DJ's Spotify → Soulseek → analyze → tag music pipeline for rekordbox."
+description = "Keep Spotify playlists downloaded from Soulseek into one deduplicated library."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "selecta contributors" }]
-keywords = ["dj", "rekordbox", "soulseek", "essentia", "music", "tagging"]
+keywords = ["spotify", "soulseek", "music", "downloader", "dedup"]
 classifiers = [
   "Environment :: Console",
   "Intended Audience :: End Users/Desktop",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
-  "Topic :: Multimedia :: Sound/Audio :: Analysis",
+  "Topic :: Multimedia :: Sound/Audio",
 ]
 dependencies = [
   "typer>=0.12",
@@ -28,21 +28,18 @@ dependencies = [
   "pydantic-settings>=2.2",
   "pyyaml>=6.0",
   "mutagen>=1.47",
-  "numpy>=1.26",
   "rich>=13.7",
 ]
 
 [project.optional-dependencies]
 # Richer Spotify playlist diffing; the default path lets sldl read Spotify directly.
 spotify = ["spotipy>=2.23"]
-# Heavy native analysis engine. Kept out of the core install so the dev/test loop
-# stays fast and portable; lazily imported by the Essentia backend. See README.
-analysis = ["essentia-tensorflow"]
 dev = [
   "pytest>=8.0",
   "pytest-mock>=3.12",
   "ruff>=0.5",
   "mypy>=1.10",
+  "numpy>=1.26",  # synthetic test clips
   "soundfile>=0.12",  # synthetic test-clip generation (Phase 5); no real audio committed
   "types-PyYAML>=6.0",
 ]
@@ -72,12 +69,12 @@ plugins = ["pydantic.mypy"]
 # mutagen ships only partial/untyped surface; treat it as Any rather than
 # relaxing strictness across our own code.
 [[tool.mypy.overrides]]
-module = ["mutagen", "mutagen.*", "spotipy", "spotipy.*", "essentia", "essentia.*"]
+module = ["mutagen", "mutagen.*", "spotipy", "spotipy.*"]
 follow_imports = "skip"
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-  "native: tests requiring heavy native deps (essentia/ffmpeg/keyfinder-cli)",
+  "native: tests requiring native tools (ffmpeg)",
 ]

@@ -94,4 +94,4 @@ def test_pipeline_logs_reach_a_subscriber(tmp_path: Path) -> None:
 
 
 def test_every_named_step_is_known() -> None:
-    assert set(STEP_NAMES) == {"run", "sync", "scan", "analyze", "tag", "dedup"}
+    assert set(STEP_NAMES) == {"run", "sync", "scan", "dedup"}

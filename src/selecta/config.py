@@ -24,7 +24,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from selecta import APP_NAME
 
 __all__ = [
-    "AnalysisSettings",
     "AppPaths",
     "ConfigError",
     "LibrarySettings",
@@ -36,7 +35,6 @@ __all__ = [
     "WatchlistEntry",
     "load_secrets",
     "load_settings",
-    "TaggingSettings",
     "add_watchlist_entry",
     "remove_watchlist_entry",
     "default_config_dir",
@@ -61,7 +59,6 @@ class ConfigError(ValueError):
 # --- Settings sub-models (the user-editable, non-secret config graph) ---
 
 AudioFormat = Literal["flac", "mp3", "m4a", "ogg", "wav", "any"]
-KeyBackend = Literal["keyfinder", "essentia"]
 ScheduleMode = Literal["manual", "timer"]
 
 
@@ -123,19 +120,6 @@ class SyncSettings(_Strict):
     )
 
 
-class AnalysisSettings(_Strict):
-    """Which features to compute and which key backend to use."""
-
-    bpm: bool = True
-    key: bool = True
-    genre: bool = True
-    key_backend: KeyBackend = "keyfinder"
-    analyzer_version: str = Field(
-        "2",
-        description="Bump to force re-analysis; rows with an older version are recomputed.",
-    )
-
-
 class ScheduleSettings(_Strict):
     """Headless run cadence (consumed by the systemd/launchd units)."""
 
@@ -143,25 +127,12 @@ class ScheduleSettings(_Strict):
     interval_minutes: int = Field(360, gt=0)
 
 
-class TaggingSettings(_Strict):
-    """Controlled-vocabulary overrides for genre.
-
-    Each maps a *lower-cased* raw model label to a DJ-friendly label. These
-    merge over the built-in defaults in :mod:`selecta.tag`, so users refine the
-    vocabulary without re-listing everything.
-    """
-
-    genre_vocab: dict[str, str] = Field(default_factory=dict)
-
-
 class Settings(_Strict):
     """The full non-secret settings graph (defaults are DJ-friendly)."""
 
     library: LibrarySettings
     sync: SyncSettings = Field(default_factory=SyncSettings)
-    analysis: AnalysisSettings = Field(default_factory=AnalysisSettings)
     schedule: ScheduleSettings = Field(default_factory=ScheduleSettings)
-    tagging: TaggingSettings = Field(default_factory=TaggingSettings)
 
 
 # --- Watchlist (its own file) -------------------------------------------
@@ -224,7 +195,7 @@ def default_config_dir() -> Path:
 
 
 def default_data_dir() -> Path:
-    """Per-user data directory (db, downloaded binary, model cache, logs)."""
+    """Per-user data directory (db, downloaded binary, logs)."""
     home = Path.home()
     if sys.platform == "darwin":
         return home / "Library" / "Application Support" / APP_NAME
@@ -257,10 +228,6 @@ class AppPaths:
     @property
     def bin_dir(self) -> Path:
         return self.data_dir / "bin"
-
-    @property
-    def models_dir(self) -> Path:
-        return self.data_dir / "models"
 
     @property
     def log_file(self) -> Path:

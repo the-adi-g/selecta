@@ -17,7 +17,7 @@ typecheck:
 test:
     pytest -m "not native"
 
-# Full suite including native (ffmpeg/essentia) tests.
+# Full suite including native (ffmpeg) tests.
 test-all:
     pytest
 

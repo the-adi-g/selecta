@@ -22,7 +22,6 @@ def test_migrations_create_all_tables(db: Database) -> None:
     names = {r["name"] for r in rows}
     assert {
         "tracks",
-        "analysis",
         "playlists",
         "playlist_tracks",
         "sync_runs",
@@ -67,34 +66,6 @@ def test_status_transitions_and_counts(db: Database) -> None:
     assert counts == {"downloaded": 1, "analyzed": 1, "tagged": 0}
 
 
-def test_record_and_get_analysis(db: Database) -> None:
-    tid = db.upsert_track(content_hash="a", filepath="/a")
-    db.record_analysis(tid, analyzer_version="1", bpm=128.0, camelot="8A", genre="House")
-    got = db.get_analysis(tid)
-    assert got is not None
-    assert got.bpm == 128.0 and got.camelot == "8A" and got.genre == "House"
-    # One row per track; re-recording replaces.
-    db.record_analysis(tid, analyzer_version="1", bpm=130.0)
-    again = db.get_analysis(tid)
-    assert again is not None and again.bpm == 130.0
-    assert db.conn.execute("SELECT COUNT(*) FROM analysis").fetchone()[0] == 1
-
-
-def test_needs_analysis_picks_downloaded_and_stale(db: Database) -> None:
-    fresh = db.upsert_track(content_hash="fresh", filepath="/f")
-    db.set_status(fresh, TrackStatus.ANALYZED)
-    db.record_analysis(fresh, analyzer_version="2")
-
-    stale = db.upsert_track(content_hash="stale", filepath="/s")
-    db.set_status(stale, TrackStatus.ANALYZED)
-    db.record_analysis(stale, analyzer_version="1")  # older version
-
-    downloaded = db.upsert_track(content_hash="dl", filepath="/d")
-
-    ids = {t.id for t in db.tracks_needing_analysis(analyzer_version="2")}
-    assert ids == {stale, downloaded}  # fresh is up to date
-
-
 def test_playlist_membership_many_to_many(db: Database) -> None:
     p1 = db.upsert_playlist("spotify://1", "One")
     p2 = db.upsert_playlist("spotify://2", "Two")
@@ -123,10 +94,11 @@ def test_sync_run_lifecycle(db: Database) -> None:
 
 def test_foreign_key_cascade_on_track_delete(db: Database) -> None:
     tid = db.upsert_track(content_hash="a", filepath="/a")
-    db.record_analysis(tid, analyzer_version="1", bpm=120.0)
+    pid = db.upsert_playlist("spotify:playlist:p", "P")
+    db.add_membership(pid, tid)
     db.conn.execute("DELETE FROM tracks WHERE id = ?", (tid,))
     db.conn.commit()
-    assert db.get_analysis(tid) is None  # cascaded
+    assert db.tracks_in_playlist(pid) == []  # cascaded
 
 
 def test_on_disk_db_creates_parent_dir(tmp_path: Path) -> None:
@@ -134,27 +106,6 @@ def test_on_disk_db_creates_parent_dir(tmp_path: Path) -> None:
     with Database.open(db_path) as database:
         database.upsert_track(content_hash="a", filepath="/a")
     assert db_path.exists()
-
-
-def test_migrations_drop_the_retired_analysis_columns() -> None:
-    """energy/mood/danceability are gone; a legacy database must land there too."""
-    from selecta.db import _MIGRATIONS, connect, migrate
-
-    conn = connect(":memory:")
-    for step in _MIGRATIONS[:5]:
-        step.apply(conn)
-    conn.execute("INSERT INTO tracks (content_hash, filepath, status, added_at) "
-                 "VALUES ('h', '/a.flac', 'analyzed', 'now')")
-    conn.execute("INSERT INTO analysis (track_id, analyzer_version, energy, analyzed_at) "
-                 "VALUES (1, '1', 9, 'now')")
-    conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
-    conn.execute("INSERT INTO schema_version (version) VALUES (5)")
-    migrate(conn)
-
-    columns = {r[1] for r in conn.execute("PRAGMA table_info(analysis)")}
-    assert not columns & {"energy", "mood", "danceability"}
-    # The row itself survives — only the columns went.
-    assert conn.execute("SELECT COUNT(*) FROM analysis").fetchone()[0] == 1
 
 
 def test_channel_migration_backfills_sync() -> None:

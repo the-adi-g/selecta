@@ -73,7 +73,7 @@ confirm() {
 cat <<BANNER
 
 ${BOLD}selecta — guided setup${RESET}
-${DIM}Spotify/queries → Soulseek → analyzed, tagged, rekordbox-ready library.${RESET}
+${DIM}Spotify playlists → Soulseek → one deduplicated, tagged library.${RESET}
 
 This will: check Docker, collect your credentials, write the config, build the
 container image (with your OK), and do a first run. Nothing destructive happens
@@ -105,7 +105,7 @@ ok "Docker is ready ($(docker --version | cut -d, -f1))."
 ARCH="$(uname -m)"
 if [ "$ARCH" = "arm64" ] || [ "$ARCH" = "aarch64" ]; then
   info "Apple Silicon / ARM detected — the image runs as linux/amd64 under"
-  info "emulation (Essentia has no Linux-ARM build). Analysis is slower but works."
+  info "emulation (sockseek has no linux-arm64 build). Slower, but it works."
 fi
 
 # --------------------------------------------------------------------------- #
@@ -155,7 +155,7 @@ fi
 # --------------------------------------------------------------------------- #
 # 3. Settings -> docker/config/settings.yaml
 # --------------------------------------------------------------------------- #
-step "3/6  Library & analysis settings"
+step "3/6  Library & download settings"
 
 WRITE_SETTINGS=1
 if [ -f "$SETTINGS_FILE" ]; then
@@ -166,7 +166,6 @@ fi
 if [ "$WRITE_SETTINGS" = "1" ]; then
   NAME_FORMAT="$(ask "Filename layout (tokens: {artist} {title} {album})" "{artist} - {title}")"
   PREF_FORMAT="$(ask "Preferred format (flac/mp3)" "flac")"
-  KEY_BACKEND="$(ask "Key backend (keyfinder = best, bundled; essentia = no extra dep)" "keyfinder")"
   # WAV can't hold tags, so transcoding is on by default; only "no" turns it off.
   TRANSCODE="true"
   if ! confirm "Transcode WAV → FLAC on import? (recommended — WAV can't hold tags)"; then
@@ -180,7 +179,7 @@ if [ "$WRITE_SETTINGS" = "1" ]; then
 
 library:
   # Inside the container the library lives at /data/library, which is
-  # $DATA_DIR/library on this host. Point rekordbox there.
+  # $DATA_DIR/library on this host.
   path: /data/library
   name_format: "$NAME_FORMAT"
   transcode_wav_to_flac: $TRANSCODE
@@ -189,14 +188,6 @@ sync:
   preferred_format: $PREF_FORMAT
   # Pass any extra sldl flag straight through, e.g. ["--fast-search"].
   extra_args: []
-
-analysis:
-  bpm: true
-  key: true
-  energy: true
-  genre: true
-  mood: true
-  key_backend: $KEY_BACKEND     # keyfinder | essentia
 
 schedule:
   mode: manual                  # this script does one-shot runs
@@ -238,8 +229,7 @@ fi
 # 5. Build the image (large — ask first)
 # --------------------------------------------------------------------------- #
 step "5/6  Build the container image"
-info "This bundles Python, Essentia+TensorFlow, ffmpeg, and keyfinder-cli."
-info "First build is a multi-GB download and can take several minutes."
+info "This bundles Python and ffmpeg. The first build takes a minute or two."
 
 if confirm "Build the image now?"; then
   ( cd "$DOCKER_DIR" && "${COMPOSE[@]}" build )
@@ -260,7 +250,7 @@ fi
 # 6. First run (ask first)
 # --------------------------------------------------------------------------- #
 step "6/6  First run"
-if [ "${BUILT:-1}" = "1" ] && confirm "Do a first run now? (sync → dedup → analyze → tag)"; then
+if [ "${BUILT:-1}" = "1" ] && confirm "Do a first run now? (poll playlists → download → dedup)"; then
   ( cd "$DOCKER_DIR" && "${COMPOSE[@]}" run --rm selecta run )
   ok "Run complete."
 else
@@ -281,8 +271,6 @@ ${GREEN}${BOLD}Setup complete.${RESET}
   Everyday commands (from the ${BOLD}docker/${RESET} directory):
     ${COMPOSE[*]} run --rm selecta status                 # what's in the library
     ${COMPOSE[*]} run --rm selecta add "<url|query>"      # queue more music
-    ${COMPOSE[*]} run --rm selecta run                    # fetch → analyze → tag
+    ${COMPOSE[*]} run --rm selecta run                    # download what's new
 
-  Next: import ${BOLD}$DATA_DIR/library${RESET} into rekordbox and "Reload Tags"
-  (disable rekordbox's own key analysis first — see docs/analysis.md).
 DONE

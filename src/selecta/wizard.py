@@ -4,8 +4,6 @@
 from __future__ import annotations
 
 import os
-import shutil
-import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import get_args
@@ -13,14 +11,13 @@ from typing import get_args
 import yaml
 
 from selecta import APP_NAME
-from selecta.config import AppPaths, AudioFormat, KeyBackend, ScheduleMode, Settings
+from selecta.config import AppPaths, AudioFormat, ScheduleMode, Settings
 
 __all__ = ["WizardIO", "run_wizard", "write_env"]
 
 # The accepted answers, read straight off the config Literals so the wizard can
 # never drift from what Settings will validate.
 _AUDIO_FORMATS: tuple[str, ...] = get_args(AudioFormat)
-_KEY_BACKENDS: tuple[str, ...] = get_args(KeyBackend)
 _SCHEDULE_MODES: tuple[str, ...] = get_args(ScheduleMode)
 
 Ask = Callable[[str, str], str]  # (prompt, default) -> answer
@@ -55,24 +52,16 @@ def _ask_choice(io: WizardIO, prompt: str, choices: tuple[str, ...], default: st
         io.say(f"     '{answer}' isn't one of: {', '.join(choices)}. Try again.")
 
 
-def run_wizard(
-    paths: AppPaths,
-    io: WizardIO,
-    *,
-    which: Callable[[str], str | None] = shutil.which,
-    install_keyfinder: Callable[[], bool] | None = None,
-) -> Settings:
+def run_wizard(paths: AppPaths, io: WizardIO) -> Settings:
     """Drive the interactive setup and write all three config files.
 
-    Returns the validated :class:`Settings` that were written. ``which`` and
-    ``install_keyfinder`` are injectable so tests never probe or mutate the
-    host system.
+    Returns the validated :class:`Settings` that were written.
     """
     paths.config_dir.mkdir(parents=True, exist_ok=True)
 
     io.say(
         f"Welcome to {APP_NAME} — it turns Spotify playlists (or loose track names) into\n"
-        "downloaded, analyzed, and tagged files ready for rekordbox.\n"
+        "downloaded, deduplicated, tagged files in one library folder.\n"
         "This wizard sets up three files; you can edit them any time.\n"
     )
 
@@ -83,24 +72,10 @@ def run_wizard(
         "Transcode WAV/AIFF → FLAC on import? (neither holds tags reliably)", True
     )
 
-    io.say("\n2/3  Analysis — what to compute for each track.")
+    io.say("\n2/3  Downloads — what to prefer from Soulseek.")
     preferred_format = _ask_choice(
         io, "Preferred format", _AUDIO_FORMATS, "flac"
     )
-    key_backend = _ask_choice(
-        io, "Key backend (keyfinder = best; essentia = no extra install)",
-        _KEY_BACKENDS, "keyfinder",
-    )
-    if key_backend == "keyfinder" and which("keyfinder-cli") is None:
-        installer = install_keyfinder or _run_install_script
-        if io.confirm("keyfinder-cli isn't installed — install it now?", True):
-            if not installer():
-                io.say(
-                    "Install failed — key detection will fall back to Essentia until\n"
-                    "scripts/install-keyfinder.sh succeeds."
-                )
-        else:
-            io.say("OK — key detection falls back to Essentia until keyfinder-cli is installed.")
     schedule_mode = _ask_choice(
         io, "Run mode (manual = you run it; timer = scheduled)", _SCHEDULE_MODES, "manual"
     )
@@ -113,7 +88,6 @@ def run_wizard(
                 "transcode_to_flac": transcode,
             },
             "sync": {"preferred_format": preferred_format},
-            "analysis": {"key_backend": key_backend},
             "schedule": {"mode": schedule_mode},
         }
     )
@@ -141,20 +115,6 @@ def run_wizard(
         },
     )
     return settings
-
-
-def _run_install_script() -> bool:
-    """Run scripts/install-keyfinder.sh if we're in a checkout; False otherwise."""
-    for parent in Path(__file__).resolve().parents:
-        script = parent / "scripts" / "install-keyfinder.sh"
-        if script.exists():
-            completed = subprocess.run(["bash", str(script)], check=False)  # noqa: S603
-            return completed.returncode == 0
-    print(
-        "Not running from a checkout — build keyfinder-cli from "
-        "https://github.com/EvanPurkhiser/keyfinder-cli (see scripts/install-keyfinder.sh)."
-    )
-    return False
 
 
 def _yaml_scalar(value: object) -> str:
@@ -192,20 +152,9 @@ sync:
   # e.g.  extra_args: ["--desperate", "--fast-search"]
   extra_args: []
 
-analysis:
-  bpm: true
-  key: true
-  genre: true
-  key_backend: {_yaml_scalar(s.analysis.key_backend)}     # keyfinder | essentia
-  analyzer_version: {_yaml_scalar(s.analysis.analyzer_version)}   # bump to force re-analysis
-
 schedule:
   mode: {_yaml_scalar(s.schedule.mode)}              # manual | timer
   interval_minutes: {s.schedule.interval_minutes}
-
-tagging:
-  # Map raw model labels (lower-cased) to your own DJ vocabulary; merges over defaults.
-  genre_vocab: {{}}   # e.g. {{"liquid funk": "DnB"}}
 """
     path.write_text(text, encoding="utf-8")
 

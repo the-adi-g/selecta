@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from importlib.util import find_spec
 from pathlib import Path
 
-from selecta import APP_NAME, install_hint
+from selecta import APP_NAME
 from selecta.config import AppPaths, Settings
 
 __all__ = ["CheckResult", "run_checks", "all_required_ok"]
@@ -84,16 +84,6 @@ def run_checks(
         )
     )
 
-    keyfinder_ok = which("keyfinder-cli") is not None
-    # No brew or apt package exists for keyfinder-cli — only a source build.
-    keyfinder_fix = "run scripts/install-keyfinder.sh (key falls back to Essentia meanwhile)"
-    results.append(
-        CheckResult(
-            "keyfinder-cli", keyfinder_ok, required=False,
-            detail="key detection (falls back to Essentia)", fix=keyfinder_fix,
-        )
-    )
-
     from selecta.sync import SldlError, installed_binary_path
 
     try:
@@ -106,14 +96,6 @@ def run_checks(
         CheckResult(
             "sockseek binary", sldl_ok, required=False,
             detail="Soulseek downloader (sldl)", fix=sldl_fix,
-        )
-    )
-
-    essentia_ok = has_module("essentia")
-    results.append(
-        CheckResult(
-            "essentia", essentia_ok, required=False, detail="analysis engine (needed for analyze)",
-            fix=install_hint("analysis"),
         )
     )
 

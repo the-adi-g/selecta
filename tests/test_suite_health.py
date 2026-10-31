@@ -23,9 +23,6 @@ TESTS = Path(__file__).resolve().parent
 _HEAVY_MODULES = ("essentia", "tensorflow")
 
 _COVERED_BY = {
-    "analyze/__init__": "test_analyze",
-    "analyze/essentia_backend": "test_analyze",
-    "analyze/keyfinder_backend": "test_analyze",
     "doctor": "test_doctor_wizard",
     "wizard": "test_doctor_wizard",
     "__init__": "test_app_name",  # APP_NAME and install_hint live there

@@ -54,7 +54,7 @@
 
 <script>
 const TOKEN = new URLSearchParams(location.search).get("token") || "";
-const STEPS = ["run", "sync", "scan", "analyze", "tag", "dedup"];
+const STEPS = ["run", "sync", "scan", "dedup"];
 
 const api = (path, opts = {}) => fetch(path, {
   ...opts,

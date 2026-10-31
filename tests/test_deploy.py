@@ -25,19 +25,8 @@ def test_compose_parses_and_mounts_config_and_data() -> None:
 def test_dockerfile_bundles_native_deps_and_entrypoint() -> None:
     text = (ROOT / "docker" / "Dockerfile").read_text()
     assert "ffmpeg" in text
-    # keyfinder-cli has no Debian package: it must be built from source.
-    assert "libkeyfinder" in text and "keyfinder-cli" in text
-    assert "keyfinder-builder" in text  # multi-stage: build tools stay out of runtime
     assert 'ENTRYPOINT ["selecta"]' in text
-    assert "[analysis,spotify]" in text  # analysis stack bundled
-
-
-def test_install_keyfinder_script_is_executable() -> None:
-    script = ROOT / "scripts" / "install-keyfinder.sh"
-    assert script.exists()
-    assert script.stat().st_mode & 0o111
-    text = script.read_text()
-    assert "libkeyfinder" in text and "brew" in text
+    assert "[spotify]" in text
 
 
 def test_systemd_units_exist() -> None:

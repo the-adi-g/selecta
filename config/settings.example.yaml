@@ -21,25 +21,7 @@ sync:
   # Raw passthrough flags appended verbatim to the sldl invocation (highest precedence).
   extra_args: []
 
-analysis:
-  bpm: true
-  key: true
-  genre: true
-  # keyfinder (keyfinder-cli subprocess, default) | essentia (built-in fallback)
-  key_backend: keyfinder
-  # Bump to force re-analysis of everything.
-  analyzer_version: "1"
-
 schedule:
   # manual | timer (the systemd/launchd units read this)
   mode: manual
   interval_minutes: 360
-
-tagging:
-  # Refine the controlled vocabulary. Keys are LOWER-CASED raw model labels;
-  # values are the DJ-friendly label written to the file. These merge over the
-  # built-in defaults, so you only list overrides.
-  genre_vocab: {}
-    # e.g. "liquid funk": DnB
-    # e.g. "party": Peak
-

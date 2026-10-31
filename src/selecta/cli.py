@@ -16,7 +16,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from selecta import APP_NAME, __version__, install_hint
+from selecta import APP_NAME, __version__
 from selecta.config import (
     AppPaths,
     ConfigError,
@@ -31,21 +31,17 @@ from selecta.db import Database, QueueStatus, SourceChannel, TrackStatus
 from selecta.importer import ImportSummary
 from selecta.locking import AlreadyRunning, pipeline_lock
 from selecta.pipeline import (
-    AnalyzeStep,
     DedupStep,
     PipelineContext,
     PollDrainStep,
     SkipReason,
     SyncStep,
-    analyze_step,
     dedup_step,
     inbox_step,
     poll_and_drain_step,
     scan_step,
     sync_step,
-    tag_step,
 )
-from selecta.tag import TagSummary
 
 app = typer.Typer(
     name=APP_NAME,
@@ -526,27 +522,6 @@ def _render_dedup(result: DedupStep) -> None:
     )
 
 
-def _render_analyze(result: AnalyzeStep) -> None:
-    if result.skipped is SkipReason.NOTHING_TO_DO:
-        console.print("Nothing to analyze.")
-        return
-    if result.skipped is SkipReason.ESSENTIA_MISSING:
-        console.print(
-            f"[red]Essentia isn't installed[/red] — {result.pending} track(s) are waiting.\n"
-            f"Install it with: {install_hint('analysis')}  (they'll be analyzed next run)."
-        )
-        return
-    assert result.summary is not None
-    console.print(
-        f"[green]Analyzed:[/green] {result.summary.analyzed} ok, "
-        f"{result.summary.failed} failed."
-    )
-
-
-def _render_tag(summary: TagSummary) -> None:
-    console.print(f"[green]Tag:[/green] tagged {summary.tagged}, {summary.failed} failed.")
-
-
 def _select_entries(
     entries: list[WatchlistEntry], source: str | None
 ) -> list[WatchlistEntry]:
@@ -638,31 +613,6 @@ def dedup(ctx: typer.Context) -> None:
 
 
 @app.command()
-def analyze(ctx: typer.Context) -> None:
-    """Analyze downloaded tracks (BPM, key/Camelot, genre)."""
-    app_ctx = _ctx(ctx)
-    pipeline_ctx = _context(app_ctx, _settings(app_ctx))
-    with _exclusive(app_ctx), _open_db(app_ctx) as db:
-        _render_analyze(analyze_step(db, pipeline_ctx))
-
-
-@app.command()
-def tag(
-    ctx: typer.Context,
-    refresh: Annotated[
-        bool,
-        typer.Option("--refresh", "-r", help="Also re-write already-tagged tracks "
-                     "(after vocab/layout changes; no re-analysis)."),
-    ] = False,
-) -> None:
-    """Write analysis into file tags (rekordbox-readable fields)."""
-    app_ctx = _ctx(ctx)
-    pipeline_ctx = _context(app_ctx, _settings(app_ctx))
-    with _exclusive(app_ctx), _open_db(app_ctx) as db:
-        _render_tag(tag_step(db, pipeline_ctx, refresh=refresh))
-
-
-@app.command()
 def serve(
     ctx: typer.Context,
     port: Annotated[int, typer.Option(help="Port to listen on.")] = 8765,
@@ -700,10 +650,6 @@ def serve(
                 scan_step(db, pipeline_ctx)
             if step in {"run", "dedup"}:
                 dedup_step(db)
-            if step in {"run", "analyze"}:
-                analyze_step(db, pipeline_ctx)
-            if step in {"run", "tag"}:
-                tag_step(db, pipeline_ctx)
 
     web_app = WebApp(paths=app_ctx.paths, token=new_token())
     web_app.runner = JobRunner(app_ctx.paths, _dispatch)
@@ -844,10 +790,7 @@ def import_cmd(
         if playlist:
             console.print(f"Attached to playlist '{playlist}'.")
         if summary.imported:
-            pipeline_ctx = _context(app_ctx, settings)
             _render_dedup(dedup_step(db))
-            _render_analyze(analyze_step(db, pipeline_ctx))
-            _render_tag(tag_step(db, pipeline_ctx))
 
 
 @app.command()
@@ -872,10 +815,7 @@ def scan(ctx: typer.Context) -> None:
         for name, message in summary.failures:
             console.print(f"  [red]•[/red] {name}: {message}")
         if summary.imported:
-            pipeline_ctx = _context(app_ctx, settings)
             _render_dedup(dedup_step(db))
-            _render_analyze(analyze_step(db, pipeline_ctx))
-            _render_tag(tag_step(db, pipeline_ctx))
 
 
 @app.command()
@@ -990,7 +930,7 @@ def history(
 
 @app.command(name="run")
 def run_all(ctx: typer.Context) -> None:
-    """Chain sync → poll → drain → inbox → scan → dedup → analyze → tag."""
+    """Chain sync → poll → drain → inbox → scan → dedup."""
     console.rule(f"{APP_NAME} run")
     app_ctx = _ctx(ctx)
     pipeline_ctx = _context(app_ctx, _settings(app_ctx))
@@ -1002,8 +942,6 @@ def run_all(ctx: typer.Context) -> None:
         _render_inbox(inbox_step(db, pipeline_ctx))
         _render_scan(scan_step(db, pipeline_ctx))
         _render_dedup(dedup_step(db))
-        _render_analyze(analyze_step(db, pipeline_ctx))
-        _render_tag(tag_step(db, pipeline_ctx))
 
 
 if __name__ == "__main__":

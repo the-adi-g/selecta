@@ -16,7 +16,7 @@ from selecta.locking import pipeline_lock
 
 __all__ = ["STEP_NAMES", "JobRunner", "JobState", "LogBuffer"]
 
-STEP_NAMES: tuple[str, ...] = ("run", "sync", "scan", "analyze", "tag", "dedup")
+STEP_NAMES: tuple[str, ...] = ("run", "sync", "scan", "dedup")
 
 # An hour-long sync writes a line per track and the browser only ever shows a
 # tail, so the buffer is bounded rather than left to grow for the process life.

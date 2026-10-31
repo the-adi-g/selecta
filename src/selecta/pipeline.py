@@ -10,38 +10,32 @@ makes ``run`` testable without a Typer runner.
 
 from __future__ import annotations
 
-import importlib.util
 import logging
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
-from selecta.analyze import AnalyzeSummary
 from selecta.config import AppPaths, Secrets, Settings, Watchlist
 from selecta.db import Database
 from selecta.importer import ImportSummary
 from selecta.library import IngestSummary
 from selecta.queue import DrainSummary, PollSummary
 from selecta.sync import SyncSummary
-from selecta.tag import TagSummary
 
 _log = logging.getLogger(__name__)
 
 __all__ = [
-    "AnalyzeStep",
     "DedupStep",
     "PipelineContext",
     "PollDrainStep",
     "SkipReason",
     "SyncStep",
-    "analyze_step",
     "dedup_step",
     "ensure_downloader",
     "inbox_step",
     "poll_and_drain_step",
     "scan_step",
     "sync_step",
-    "tag_step",
 ]
 
 
@@ -51,7 +45,6 @@ class SkipReason(StrEnum):
     EMPTY_WATCHLIST = "empty_watchlist"
     NO_CREDENTIALS = "no_credentials"
     NOTHING_TO_DO = "nothing_to_do"
-    ESSENTIA_MISSING = "essentia_missing"
 
 
 @dataclass(frozen=True)
@@ -82,13 +75,6 @@ class DedupStep:
     forgotten: list[int] = field(default_factory=list)
     kept: list[int] = field(default_factory=list)
     removed: list[int] = field(default_factory=list)
-
-
-@dataclass
-class AnalyzeStep:
-    skipped: SkipReason | None = None
-    pending: int = 0
-    summary: AnalyzeSummary | None = None
 
 
 def ensure_downloader(paths: AppPaths, settings: Settings) -> Path:
@@ -169,25 +155,3 @@ def dedup_step(db: Database) -> DedupStep:
     gone = reconcile(db)
     result = dedup(db)
     return DedupStep(forgotten=gone.forgotten, kept=result.kept, removed=result.removed)
-
-
-def analyze_step(db: Database, ctx: PipelineContext) -> AnalyzeStep:
-    """Analyze everything new or stale. Degrades to a skip without Essentia."""
-    from selecta.analyze import analyze_tracks, build_analyzer
-
-    pending = db.tracks_needing_analysis(ctx.settings.analysis.analyzer_version)
-    if not pending:
-        return AnalyzeStep(skipped=SkipReason.NOTHING_TO_DO)
-    if importlib.util.find_spec("essentia") is None:
-        # Not fatal: the tracks stay queued and are analyzed once it's installed.
-        return AnalyzeStep(skipped=SkipReason.ESSENTIA_MISSING, pending=len(pending))
-
-    analyzer = build_analyzer(ctx.settings, models_dir=ctx.paths.models_dir)
-    return AnalyzeStep(pending=len(pending), summary=analyze_tracks(db, analyzer))
-
-
-def tag_step(db: Database, ctx: PipelineContext, *, refresh: bool = False) -> TagSummary:
-    """Write analysis into the files' rekordbox-readable tag fields."""
-    from selecta.tag import tag_tracks
-
-    return tag_tracks(db, ctx.settings, refresh=refresh)

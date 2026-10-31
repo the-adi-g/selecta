@@ -20,9 +20,8 @@ def test_readme_covers_required_sections() -> None:
         assert needle in text, needle
 
 
-def test_licenses_file_lists_essentia_agpl() -> None:
+def test_licenses_file_records_the_subprocess_tools() -> None:
     text = (ROOT / "LICENSES.md").read_text()
-    assert "essentia" in text.lower()
     assert "AGPL-3.0" in text
     assert "sockseek" in text  # subprocess tool recorded
 

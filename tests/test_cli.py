@@ -104,13 +104,6 @@ def test_sync_empty_watchlist(env: tuple[Path, Path, list[str]]) -> None:
     assert "empty" in result.output.lower()
 
 
-def test_analyze_nothing_to_do(env: tuple[Path, Path, list[str]]) -> None:
-    _config, _data, flags = env
-    result = runner.invoke(app, [*flags, "analyze"])
-    assert result.exit_code == 0
-    assert "Nothing to analyze" in result.output
-
-
 def test_dedup_on_empty_db(env: tuple[Path, Path, list[str]]) -> None:
     _config, _data, flags = env
     result = runner.invoke(app, [*flags, "dedup"])
@@ -178,14 +171,13 @@ def test_run_chains_steps_on_empty_state(env: tuple[Path, Path, list[str]]) -> N
     result = runner.invoke(app, [*flags, "run"])
     assert result.exit_code == 0
     assert "empty" in result.output.lower()  # sync: nothing watched
-    assert "Nothing to analyze" in result.output
-    assert "Tag:" in result.output
+    assert "Dedup:" in result.output
 
 
 def test_missing_config_is_friendly_error(tmp_path: Path) -> None:
     # No settings.yaml -> a friendly nudge to run init, not a traceback.
     flags = ["--config", str(tmp_path / "nope"), "--data", str(tmp_path / "d")]
-    result = runner.invoke(app, [*flags, "tag"])
+    result = runner.invoke(app, [*flags, "sync"])
     assert result.exit_code == 2
     assert "No config found" in result.output
     assert "init" in result.output
@@ -196,10 +188,10 @@ def test_invalid_config_is_friendly_error(tmp_path: Path) -> None:
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     (config_dir / "settings.yaml").write_text(
-        "analysis:\n  key_backend: banana\n", encoding="utf-8"
+        "schedule:\n  mode: banana\n", encoding="utf-8"
     )
     flags = ["--config", str(config_dir), "--data", str(tmp_path / "d")]
-    result = runner.invoke(app, [*flags, "tag"])
+    result = runner.invoke(app, [*flags, "sync"])
     assert result.exit_code == 2
     assert "Configuration error" in result.output
 
