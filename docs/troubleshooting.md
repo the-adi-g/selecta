@@ -1,69 +1,51 @@
 # Troubleshooting
 
-Run `selecta doctor` first — it probes every dependency and prints the exact fix
-for anything missing or misconfigured. Most issues below are also surfaced there.
+Start with `selecta doctor`: it lists anything missing and the exact fix.
 
-## Environment & dependencies
+## "Can't read Spotify: … run 'selecta spotify-auth'"
 
-**`doctor` says `ffmpeg` missing**
-: `sudo apt install ffmpeg` (Linux) or `brew install ffmpeg` (macOS). ffmpeg is
-  required — it decodes audio and transcodes WAV → FLAC.
+Playlist reads need a user login. Run `selecta spotify-auth` once; if the
+browser says the redirect URI is invalid, the app's Redirect URI must be
+exactly `http://127.0.0.1:48721/callback`. "Port 48721 is busy" means another
+auth flow is still open — close it and retry.
 
-**`analyze` errors about Essentia / "essentia-tensorflow is not installed"**
-: Install the analysis extra: `pip install 'selecta[analysis]'` (or
-  `uv pip install -e '.[analysis]'`). It's heavy — it pulls in TensorFlow — which
-  is why it's optional. The Docker image bundles it.
+## "Soulseek credentials missing"
 
-**No key / Camelot on tracks**
-: The default key backend is `keyfinder-cli`, which is **not** in the apt repos.
-  Either install it (`brew install keyfinder-cli` on macOS, or build from
-  [source](https://github.com/evanpurkhiser/keyfinder-cli)), or set
-  `analysis.key_backend: essentia` in `settings.yaml` to use Essentia's built-in
-  key detection instead (no extra install).
+Set `SLSK_USER` / `SLSK_PASS` in `.env`. Wanted tracks wait until then.
 
-**First `sync` fails to download the sldl binary**
-: `sync` auto-downloads a pinned `sldl` release into `<data>/bin/` on first use.
-  This needs network egress. Behind a proxy/firewall, pre-place the binary there
-  yourself, or check the pinned release in `src/selecta/sync.py`.
+## Tracks listed under "Not found on Soulseek yet"
 
-**First `analyze` is slow / downloads a lot**
-: The Essentia models (embedding + genre head) are
-  fetched, checksum-verified, and cached under `<data>/models/` on first run.
-  Subsequent runs reuse the cache.
+They are retried every run. The note says why:
 
-## Behaviour
+- **no search results / no matching results** — nobody shares it, or not in
+  FLAC/320 kbps within the length tolerance. Try `length_tolerance_s: 10`, or
+  `extra_args: ["--fast-search"]`. The 320 kbps floor is deliberate and cannot
+  be lowered.
+- **only 256 kbps (need 320)** — the peer's MP3 was under the floor once
+  measured; it was deleted and will be searched again.
+- **sockseek exited N** — the run crashed; see the log with `--verbose`.
 
-**Spotify returns 403 on audio features**
-: Expected — selecta **never** calls the audio-features endpoint (Spotify
-  deprecated it in Nov 2024). Spotify is read only for playlist *track listings*;
-  every audio feature comes from local analysis.
+## "Soulseek kicked us: same account logged in elsewhere"
 
-**My `.wav` files have no tags after tagging**
-: WAV has no tag container. selecta transcodes WAV → FLAC on ingest by default
-  (`library.transcode_to_flac: true`). If you disable it, analysis is stored
-  in the database but cannot be written into the file.
+Another client (or a second selecta run) is using the same Soulseek account.
+Only one may be logged in; use a dedicated account for selecta.
 
-**Re-running `run` seems to do nothing**
-: That's by design — every command is idempotent and content-hash keyed. A re-run
-  that finds nothing new is a no-op. Bump `analysis.analyzer_version` to force
-  re-analysis, or delete a track's row to reprocess it.
+## "This database uses schema vN, written by an older selecta"
 
-**Genre is empty but BPM and key are set**
-: The high-level features need the Essentia analysis extra and its models (see
-  above). BPM and key can come from lighter backends, so they may populate first.
+The ledger format changed and can't be upgraded in place. Move `pipeline.db`
+aside (it lives in the data directory) and run again.
 
-**rekordbox shows its own key instead of my Camelot code**
-: rekordbox re-analysed the track. See [analysis.md](analysis.md): disable
-  rekordbox's own key analysis (or set it to read from tags), then **Reload Tags**.
+## "A pipeline run is already in progress"
 
-## Config & secrets
+Only one run — CLI or browser — may hold the pipeline lock at a time. Wait for
+it, or if a crashed process left the lock behind, it is released when that
+process is gone.
 
-**`Config error` / friendly validation message on startup**
-: Your `settings.yaml`/`watchlist.yaml` has an invalid value. The message names
-  the field and the allowed values. Re-run `selecta init` to regenerate a valid
-  file, or see [configuration.md](configuration.md).
+## A file named "… (2).flac"
 
-**Credentials not picked up**
-: Soulseek/Spotify credentials live in `.env` (or the OS keyring) — never in YAML
-  and never as CLI flags. Confirm `.env` sits in your config dir and is `0600`.
-  `selecta doctor` reports whether Soulseek credentials are present.
+A file selecta didn't download already had that name. selecta never overwrites
+or moves files it doesn't own, so it stepped around it.
+
+## Need a sockseek option selecta doesn't expose?
+
+Put it in `sync.extra_args`; it is appended last to every invocation and wins.

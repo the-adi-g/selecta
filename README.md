@@ -1,67 +1,59 @@
 # selecta
 
-> Turn Spotify playlists into a clean, analyzed, **rekordbox-ready** music
-> library — automatically.
+> Keep your Spotify playlists downloaded — from Soulseek, into one clean,
+> deduplicated library.
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 ![Platform: Linux | macOS](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey.svg)
 
-`selecta` is a command-line tool that automates a DJ's collection pipeline. You
-point it at Spotify playlists (or your Liked Songs, a plain `.txt` list, or a
-folder of your own files); it downloads what's missing from Soulseek,
-deduplicates and organizes everything, analyzes BPM / key / genre locally, and
-writes those values into the file tags rekordbox reads. The
-only manual step is the final rekordbox import.
+`selecta` is a command-line tool that keeps a list of Spotify playlists synced
+to a folder of files. Every `run` reads each playlist from the Spotify API,
+works out which tracks you don't have yet, downloads exactly those from
+Soulseek (via the external `sockseek` tool), writes Spotify's metadata into
+each file's tags, and files it by name.
 
-It runs unattended on a timer, keeps its state in a local SQLite database, and is
-**idempotent** — re-running never repeats work that's already done.
+It keeps its state in a local SQLite database and is **idempotent** — a run
+with nothing new to fetch does nothing at all.
 
-New here? `selecta guide` walks you through everything.
+New here? `selecta guide` walks you through it.
 
 ## Features
 
-- 🎵 **Watch feeds** — Spotify playlists, `spotify:liked` / `spotify:top`
-  (one-time `spotify-auth`), or local `.txt` lists; all re-polled every run so
-  new adds flow in automatically. One-offs via `selecta enqueue "Artist - Title"`.
-- 📥 **Bring your own files** — `selecta import` (or a watched inbox folder)
-  moves Bandcamp buys and rips into the same dedup/analyze/tag pipeline;
-  `selecta scan` adopts anything already sitting in the library.
-- ⬇️ **Soulseek downloads** via the external `sockseek` tool (formerly `sldl`),
-  auto-installed at `init` / `doctor` / first sync — including inside Docker.
-- 🧹 **Smart library** — content-hash dedup, prefer-lossless, optional WAV → FLAC.
-- 🔬 **Local analysis** — BPM, musical key → **Camelot**, and genre
-  (Essentia + `keyfinder-cli`, behind pluggable backends). No Spotify audio features.
-- 🏷️ **rekordbox-ready tags** — format-aware writing (MP3/FLAC/M4A) into the exact
-  fields rekordbox exposes as sortable columns; playlist names ride in Comments.
-- ♻️ **Idempotent & resumable** — content-hash keyed; safe to re-run any time.
-- 📒 **History & housekeeping** — `selecta history` shows what changed and when;
-  opt-in `selecta prune` deletes local files for tracks you removed on Spotify.
-- ⏱️ **Unattended** — ships systemd/launchd units and a Docker image.
+- 🎵 **Watch playlists** — `selecta add <playlist url>`; every run re-reads them,
+  so new additions flow in. One-offs: `selecta enqueue <track url | "artist - title">`.
+- 🧠 **Deduplicated before it downloads** — every listed track is matched against
+  what you have by Spotify id, then ISRC, then artist + title. A song in five
+  playlists is one file, downloaded once.
+- ⬇️ **One sockseek run per sync** — a CSV of exactly the missing tracks
+  (artist, title, album, length), never a playlist URL to second-guess.
+- 🎚️ **FLAC or 320 kbps MP3, nothing less** — every delivered MP3 is measured;
+  anything under 320 kbps is rejected and searched again next run.
+- 🏷️ **Spotify metadata in the file** — artist, title, album, ISRC and the
+  Spotify track id replace whatever the Soulseek peer tagged.
+- 🛠️ **Maintained** — delete one of its files and it's downloaded again while a
+  playlist still lists it. `selecta prune` deletes tracks every playlist dropped.
+- 🙈 **Minds its own business** — only files selecta downloaded are ever touched.
+  Anything else in the library folder is ignored.
+- 📒 **History** — `selecta history` shows what arrived, left, or was replaced.
+- ⏱️ **Unattended** — browser UI (`selecta serve`), systemd/launchd units, Docker image.
 
 ## How it works
 
 ```
-Spotify playlists            selecta enqueue "Artist - Title"
-        │                             │
-        ▼                             ▼
-   [ sync ] ◄──── watchlist      [ queue ]  (pre-search dedup)
-        │                             │
-        └────────────┬────────────────┘
-                     ▼
-      sockseek downloads from Soulseek
-                     │
-                     ▼
-  [ library ]  ── ingest, content-hash, dedup (prefer lossless), wav→flac
-                     │
-                     ▼
-  [ analyze ]  ── Essentia (BPM, genre)
-                     │     + keyfinder-cli (key → Camelot, Essentia fallback)
-                     ▼
-   [ tag ]   ── mutagen writes BPM / key / genre / playlists into files
-                     │
-                     ▼
-  tagged library on disk  ──►  (manual)  rekordbox import + "reload tags"
+watched Spotify playlists ──► [ poll ]  Spotify API: id, ISRC, artists, title, album, length
+                                 │
+                                 ▼
+                          [ match ]  spotify id → ISRC → artist+title against the ledger
+                                 │   (only recordings never seen become "wanted")
+                                 ▼
+                         [ download ]  one sockseek run: CSV of the wanted tracks
+                                 │     FLAC or MP3 ≥ 320 kbps, length within 3 s
+                                 ▼
+                          [ ingest ]  write Spotify tags, file as "{artist} - {title}"
+                                 │
+                                 ▼
+                           [ dedup ]  same ISRC / artist+title → keep the best copy
 ```
 
 Configuration is layered: built-in defaults → `settings.yaml` / `watchlist.yaml`
@@ -70,151 +62,92 @@ Configuration is layered: built-in defaults → `settings.yaml` / `watchlist.yam
 
 ## Before you start
 
-You need, in order of importance:
-
 1. **A Soulseek account** — any username/password (make a dedicated one at
    [slsknet.org](https://www.slsknet.org/); it's registered on first login).
 2. **A Spotify developer app** (free, 5 min) — [dashboard](https://developer.spotify.com/dashboard)
    → Create app → tick **Web API** → add Redirect URI **exactly**
    `http://127.0.0.1:48721/callback` → copy the Client ID/secret. Under
-   **User Management**, add the Spotify account you'll log in with. Note:
-   Spotify requires the app owner to have **Premium**, and since 2025 playlist
-   reads need a one-time browser login — the first sync opens it, prints a
-   refresh token, and `SPOTIFY_REFRESH_TOKEN=` in `.env` makes it permanent.
-3. **Docker** (for the one-command path), or natively: **Python 3.11+** and
-   **ffmpeg** (`brew install ffmpeg` / `apt install ffmpeg`).
+   **User Management**, add the Spotify account you'll log in with. Spotify
+   requires the app owner to have **Premium**, and playlist reads need a
+   one-time browser login: `selecta spotify-auth`.
+3. **Python 3.11+**, or **Docker** for the one-command path.
 
-Everything else (the sockseek downloader, Essentia models, keyfinder-cli) is
-fetched or offered automatically — `selecta init` ends with an environment
-check that lists anything missing and the exact fix, and `selecta doctor`
-re-checks anytime.
+The sockseek downloader is fetched automatically (pinned v3.0.5) — `selecta init`
+ends with an environment check, and `selecta doctor` re-checks anytime.
 
 ## Quick start
 
-### One command (recommended)
-
-The guided setup script does everything: checks Docker, prompts for your
-credentials, writes the config, builds the image (with your approval), and does a
-first run. Nothing destructive happens without a prompt.
-
-```bash
-git clone https://github.com/the-adi-g/selecta.git && cd selecta
-./setup.sh
-```
-
-Works the same on **macOS and Linux** — the only prerequisite is
-[Docker](https://docs.docker.com/get-docker/). Your organised library lands at
-`docker/data/library`; point rekordbox there.
-
-> **Apple Silicon note:** the image is pinned to `linux/amd64` and runs under
-> Docker Desktop's emulation, because Essentia has no Linux-ARM build. Analysis is
-> slower under emulation but everything works with no native toolchain.
-
-### Docker (manual)
-
-```bash
-cd selecta/docker
-cp .env.example .env            # fill in SLSK_USER / SLSK_PASS (+ Spotify, optional)
-mkdir -p config data            # put a settings.yaml + watchlist.yaml in ./config
-docker compose run --rm selecta run
-```
-
-`./config` and `./data` are mounted; the database, sockseek binary, model cache,
-and the library all persist under `./data`.
-
-### Native (uv / pip)
-
 ```bash
 uv venv && source .venv/bin/activate
-uv pip install -e '.[analysis,spotify]'   # omit extras for a lighter install
-sudo apt install ffmpeg                    # macOS: brew install ffmpeg
+uv pip install -e .
 
-selecta init        # interactive setup → settings.yaml, watchlist.yaml, .env
-selecta doctor      # verify the environment (also fetches sockseek)
+selecta init           # library path + credentials → settings.yaml, watchlist.yaml, .env
+selecta spotify-auth   # one-time Spotify login
 selecta add "https://open.spotify.com/playlist/..."
-selecta run         # sync → dedup → analyze → tag
+selecta run            # poll → download what's missing → tag → dedup
 ```
 
-`keyfinder-cli` (key detection) has no apt or brew package — run
-[`scripts/install-keyfinder.sh`](scripts/install-keyfinder.sh) to build it (the
-`init` wizard offers this), or do nothing: key detection falls back to Essentia.
+Docker: `./setup.sh` does the same inside a container (the image is
+`linux/amd64`; sockseek has no linux-arm64 build). The library lands at
+`docker/data/library`.
 
 ### Prerequisites
 
 | Dependency | Role | How it's provided |
 |---|---|---|
-| `sockseek` (formerly `sldl`) | Soulseek downloader | **Auto-downloaded** (pinned v3.0.5) into `<data>/bin/` at `init`/`doctor`/first sync — it is *not* baked into the Docker image |
-| `ffmpeg` | decode + WAV→FLAC | apt/brew; bundled in Docker; checked by `doctor` |
-| Essentia (`[analysis]` extra) | BPM, genre | `pip install 'selecta[analysis]'`; bundled in Docker |
-| `keyfinder-cli` | key → Camelot (optional) | `scripts/install-keyfinder.sh`; compiled into the Docker image; falls back to Essentia |
-| Essentia models | genre | **Auto-fetched** on first analyze, checksum-verified, cached |
-| Soulseek account | downloads | Your credentials in `.env` (a dedicated account is recommended) |
-| Spotify app (optional) | playlist reading only | Create an app, put ID/secret in `.env` |
-| rekordbox | final library (manual) | You install it on macOS/Windows |
+| `sockseek` (formerly `sldl`) | Soulseek downloader | **Auto-downloaded** (pinned v3.0.5) into `<data>/bin/` at `init`/`doctor`/first sync |
+| Spotify app + login | reading playlists | Client ID/secret in `.env`; `selecta spotify-auth` mints the refresh token |
+| Soulseek account | downloads | `SLSK_USER` / `SLSK_PASS` in `.env` (a dedicated account is recommended) |
 
 ## CLI reference
 
 | Command | What it does |
 |---|---|
-| `guide` | A hands-on walkthrough of the whole workflow. |
-| `init` | Interactive wizard; writes `settings.yaml`, `watchlist.yaml`, `.env`; fetches sockseek. |
-| `doctor` | Probes deps (ffmpeg, sockseek, keyfinder-cli, Essentia, write access) and fetches sockseek if missing; non-zero exit if a required item is absent. |
-| `add <source>` | Watch a source: Spotify playlist URL, `spotify:liked`, `spotify:top`, or a local `.txt` list (one `Artist - Title` per line). `--name` labels it. |
-| `enqueue <url\|query>` | Queue one track (Spotify link or `artist - title`); downloads on the next run. |
-| `import <paths…>` | Move your own audio files into the library (`--playlist` attaches them to a named collection); dedups, analyzes, and tags them. |
-| `scan` | Adopt audio already sitting in the library that selecta doesn't know about, re-lay every file out under the current `name_format` (flattening stale subfolders), then dedup/analyze/tag. |
-| `spotify-auth` | One-time browser login; saves a refresh token with the scopes Liked Songs / Top Tracks need. |
-| `sync` | Download missing tracks via sockseek; upsert tracks + playlist membership. `--source` narrows it to one watched entry, to prioritise a playlist you just added. |
-| `ingest` | Organize already-downloaded tracks into the library (WAV/AIFF→FLAC, rename, prune empty folders) without syncing — how you resume after stopping a run mid-download. |
-| `dedup` | Collapse duplicates (content hash + ISRC + normalized artist/title; prefer lossless). |
-| `analyze` | Compute BPM/key/Camelot/genre for new tracks; cache in SQLite. |
-| `tag` | Write analysis into file tags (the fields rekordbox reads). |
-| `status` | Counts by status, last sync, backlog, queue. |
-| `serve` | Browser UI on `127.0.0.1:8765` — status, a button per pipeline step, live log, watchlist/queue editing. Prints a URL carrying a token that mutating endpoints require. `--open` launches a browser. |
-| `history` | What changed: adds, removals, better-copy replacements, playlist changes (`--since 7d`). |
-| `unwatch <source\|name>` | Stop watching a source (e.g. a playlist you deleted on Spotify) and mark its tracks removed-from-playlist; follow with `prune` to delete the files. |
-| `prune` | Opt-in: delete local files for tracks removed from their Spotify feeds (asks first; `--yes` skips; never touches manual imports or tracks still in another playlist). |
-| `run` | Chain `sync → poll → drain → inbox import → scan → dedup → analyze → tag` (what the scheduler calls). |
-
-Stopped a `run` mid-download? `ingest → dedup → analyze → tag` picks up from there without re-syncing.
+| `guide` | A hands-on walkthrough. |
+| `init` | Interactive setup; writes `settings.yaml`, `watchlist.yaml`, `.env`; fetches sockseek. |
+| `doctor` | Checks Python, sockseek, writable dirs, Soulseek + Spotify credentials. |
+| `spotify-auth` | One-time browser login; saves the refresh token playlist reads need. |
+| `add <playlist>` | Watch a Spotify playlist. `--name` labels it. |
+| `unwatch <playlist\|name>` | Stop watching; its tracks are marked removed (files stay — see `prune`). |
+| `enqueue <track url\|"artist - title">` | Want one track, resolved through Spotify; downloads on the next run. |
+| `sync` | Poll the playlists, download what's missing, tag and file it. `--source` does one playlist. |
+| `ingest` | Tag and file already-downloaded tracks without polling — resume a stopped run. |
+| `dedup` | Collapse duplicate recordings among selecta's files (lossless > bitrate > size). |
+| `run` | `sync` then `dedup` — what the scheduler calls. |
+| `status` | Counts by state, what Soulseek couldn't find yet, tracks playlists dropped. |
+| `history` | What changed: arrivals, replacements, re-downloads, playlist changes (`--since 7d`). |
+| `prune` | Delete files for tracks every playlist dropped (asks first; never touches `enqueue`d tracks). |
+| `serve` | Browser UI on `127.0.0.1:8765` — status, a button per step, live log, watchlist/queue editing. |
 
 Global flags: `--config <dir>`, `--data <dir>`, `--verbose`, `--log-file`.
 
-## Duplicates & playlists
+## What selecta owns
 
-A track that appears in five playlists is **one file** with five membership
-rows. Dedup happens three times: before searching (the queue checks existing
-tracks), at ingest (content hash — byte-identical files collapse), and across
-encodings (same artist+title keeps the best copy: lossless > bitrate > size).
-Playlist membership is recorded in SQLite and written into each file's
-**Grouping** tag, so rekordbox can group by source playlist.
+The database is a ledger of Spotify tracks and the files selecta downloaded for
+them. Each track is `wanted` (listed, no file yet) → `downloaded` (sockseek
+delivered it into `<library>/.incoming`) → `ready` (tagged and filed).
 
-Deletes are one-way and local: removing a track from a Spotify playlist never
-deletes your file, and deleting a file from the library makes selecta *forget*
-it on the next run (the DB row is removed; nothing is re-downloaded — use
-`enqueue` if you want it back). Spotify is read-only and is never modified.
+- **Files you put in the library yourself are never touched** — not moved,
+  not deduplicated against, not deleted. If one happens to hold a name selecta
+  wants, selecta's file gets a ` (2)` suffix instead.
+- **A track removed from a playlist** keeps its file; `status` lists it, and
+  `prune` deletes it once no playlist lists it.
+- **A file you delete** is downloaded again on the next run while a playlist
+  still lists it.
+- Spotify is read-only and is never modified.
 
 ## Scheduling
 
 Run unattended via the units in [`deploy/`](deploy/): **systemd**
 (`selecta.service` + `selecta.timer`) on Linux, or **launchd**
-(`com.selecta.run.plist`) on macOS. Or set `schedule.mode: timer` and run the
-Docker path on a host timer. Because every command is idempotent, a scheduled
-run that finds nothing new does nothing.
-
-## rekordbox
-
-selecta's job ends at tagged files — rekordbox has no headless import API. To get
-rekordbox to **trust** those tags instead of re-analysing: disable its own key
-analysis (or set it to read from tags), import the folder, then **Reload Tags**.
-Full steps and the field mapping are in [`docs/analysis.md`](docs/analysis.md).
+(`com.selecta.run.plist`) on macOS. Because every command is idempotent, a
+scheduled run that finds nothing new does nothing.
 
 ## Documentation
 
 | Guide | Contents |
 |---|---|
 | [docs/configuration.md](docs/configuration.md) | Every setting, the config layering, and secrets |
-| [docs/analysis.md](docs/analysis.md) | Backends, vocabulary, and the rekordbox tag mapping + import workflow |
 | [docs/spotify.md](docs/spotify.md) | What Spotify is used for and dev-app setup |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Common problems and their fixes |
 
@@ -225,24 +158,21 @@ Deferred ideas and removed features live in [`FUTURE.md`](FUTURE.md).
 ```bash
 ruff check .        # lint        (just lint)
 mypy src            # type-check  (just typecheck)
-pytest -m "not native"   # fast suite (just test)
-pytest                   # full suite incl. heavy native deps (just test-all)
+pytest              # tests       (just test)
 ```
 
-Tests never touch the network or use real audio — synthetic clips are generated
-at runtime. See [`CLAUDE.md`](CLAUDE.md) for the working rules and
-[`FUTURE.md`](FUTURE.md) for the roadmap.
+Tests never touch the network or use real audio — Spotify and sockseek are
+faked, and synthetic clips are generated at runtime. See [`CLAUDE.md`](CLAUDE.md)
+for the working rules.
 
 ## Legal & licensing
 
-selecta is licensed under **AGPL-3.0-or-later** (see [`LICENSE`](LICENSE)) because
-Essentia is imported as a library and its copyleft reaches this code. Tools that
-are merely *invoked as subprocesses* (`sockseek`, `keyfinder-cli`) are
-aggregation, not linking. Every dependency and its license is recorded in
-[`LICENSES.md`](LICENSES.md). The Essentia models are CC BY-NC-SA 4.0
-(non-commercial) — fine for personal use; check before any commercial deployment.
+selecta is licensed under **AGPL-3.0-or-later** (see [`LICENSE`](LICENSE)).
+`sockseek` (AGPL-3.0) is only ever *invoked as a subprocess* — aggregation,
+not linking. Every dependency and its license is recorded in
+[`LICENSES.md`](LICENSES.md).
 
 **On downloading:** the legality of downloading any particular track is **your
-responsibility**. selecta is a general-purpose downloader/organiser; it does not
-circumvent DRM (Spotify is read only for track *listings*) and never shares your
-files. Use a dedicated Soulseek account and be considerate of the network.
+responsibility**. selecta does not circumvent DRM (Spotify is read only for
+track *listings* and metadata) and never shares your files. Use a dedicated
+Soulseek account and be considerate of the network.

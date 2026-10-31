@@ -15,8 +15,8 @@ def test_license_is_full_agpl() -> None:
 
 def test_readme_covers_required_sections() -> None:
     text = (ROOT / "README.md").read_text()
-    for needle in ("rekordbox", "Legal & licensing", "AGPL-3.0", "Prerequisites",
-                   "CLI reference", "guide"):
+    for needle in ("Legal & licensing", "AGPL-3.0", "Prerequisites", "CLI reference",
+                   "guide", "320 kbps", "What selecta owns"):
         assert needle in text, needle
 
 
@@ -29,7 +29,6 @@ def test_licenses_file_records_the_subprocess_tools() -> None:
 def test_docs_pages_exist_with_headings() -> None:
     pages = {
         "docs/configuration.md": "# Configuration",
-        "docs/analysis.md": "# Analysis",
         "docs/spotify.md": "# Spotify",
         "docs/troubleshooting.md": "# Troubleshooting",
     }
@@ -37,27 +36,14 @@ def test_docs_pages_exist_with_headings() -> None:
         assert (ROOT / rel).read_text().startswith(heading), rel
 
 
-def test_analysis_doc_documents_the_tag_mapping() -> None:
-    text = (ROOT / "docs" / "analysis.md").read_text()
-    assert "Camelot" in text  # key handling is the doc's core subject
-    assert "genre_vocab" in text  # the controlled vocabulary hook
-    assert "Reload Tags" in text  # rekordbox workflow merged in
-
-
-def test_analysis_doc_explains_why_energy_and_mood_went() -> None:
-    """A reader finding no energy/mood must learn it was deliberate, not missing."""
-    text = (ROOT / "docs" / "analysis.md").read_text()
-    assert "Retired: energy and mood" in text
-    assert "FUTURE.md" in text
-
-
 def test_future_holds_removed_features() -> None:
     text = (ROOT / "FUTURE.md").read_text()
-    for needle in ("Telegram", "Mixed In Key", "M3U"):
+    for needle in ("Telegram", "Audio analysis", "M3U"):
         assert needle in text, needle
 
 
 def test_superseded_docs_are_gone() -> None:
     for rel in ("PRD.md", "VERIFY.md", "THIRD_PARTY.md",
-                "docs/architecture.md", "docs/ingestion.md", "docs/rekordbox.md"):
+                "docs/architecture.md", "docs/ingestion.md", "docs/rekordbox.md",
+                "docs/analysis.md"):
         assert not (ROOT / rel).exists(), rel

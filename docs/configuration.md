@@ -1,116 +1,72 @@
 # Configuration
 
-Three files live in the config directory (default: `~/.config/selecta/` on
-Linux, `~/Library/Application Support/selecta/` on macOS; override with
-`--config <dir>` or `SELECTA_CONFIG_DIR`):
+selecta reads four layers, lowest to highest precedence:
 
-| File | Contents | Tracked? |
-|---|---|---|
-| `settings.yaml` | App preferences | example committed |
-| `watchlist.yaml` | Spotify playlists to poll | example committed |
-| `.env` | Credentials only | **gitignored** |
+1. built-in defaults
+2. `settings.yaml` (and `watchlist.yaml` for the playlists)
+3. `SELECTA_<SECTION>__<FIELD>` environment variables (scalars only)
+4. `sync.extra_args` — raw flags appended last to every sockseek invocation
 
-Data (the SQLite db, the sockseek binary, model cache, logs) lives in the data
-dir (default `~/.local/share/selecta/`, or `--data`, or `SELECTA_DATA_DIR`).
+Unknown keys are rejected, so a typo fails loudly instead of being ignored.
+The config and data directories default to `~/Library/Application Support/selecta`
+on macOS and the XDG dirs on Linux; override with `--config` / `--data` or
+`SELECTA_CONFIG_DIR` / `SELECTA_DATA_DIR`.
 
-## Precedence
-
-```
-explicit overrides  >  SELECTA_<SECTION>__<FIELD> env  >  settings.yaml  >  defaults
-```
-
-Example: `SELECTA_SCHEDULE__INTERVAL_MINUTES=15` overrides the file's value.
-
-## `settings.yaml`
+## settings.yaml
 
 ```yaml
 library:
-  path: /data/library          # REQUIRED — root of the canonical library
-  name_format: "{artist} - {title}"   # tokens: {artist}{title}{album}; "/" makes subdirs
-  transcode_to_flac: true      # .wav/.aiff can't hold tags reliably -> FLAC
-  inbox_path: null             # optional watched folder: drop audio files there and
-                               # every `run` imports them (keep it OUTSIDE library.path)
+  path: /data/library          # REQUIRED. Where downloaded tracks are filed.
+  name_format: "{artist} - {title}"   # tokens: {artist} {title} {album}; "/" makes subfolders
 
 sync:
-  preferred_format: flac       # flac | mp3 | m4a | ogg | any
-  min_bitrate_kbps: 320
-  sldl_release: null           # null = build-time pinned sockseek default
-  extra_args: []               # raw sockseek flags, appended last (highest precedence)
-                               # e.g. ["--fast-search", "--desperate", "--no-progress"]
-
-analysis:
-  bpm: true
-  key: true
-  genre: true
-  key_backend: keyfinder       # keyfinder | essentia (keyfinder falls back to essentia)
-  analyzer_version: "1"        # bump to force re-analysis
+  preferred_format: flac       # flac | mp3 — ranking only; both are accepted
+  min_bitrate_kbps: 320        # MP3 floor, re-checked on the file. Cannot go below 320.
+  length_tolerance_s: 3        # seconds a file may differ from Spotify's length; -1 disables
+  sldl_release: null           # override the pinned sockseek release
+  extra_args: []               # e.g. ["--fast-search"]
 
 schedule:
-  mode: manual                 # manual | timer
+  mode: manual                 # manual | timer (read by the systemd/launchd units)
   interval_minutes: 360
-
-tagging:
-  genre_vocab: {}              # lower-cased raw label -> DJ label (merges over defaults)
 ```
 
-Unknown keys are rejected with a clear error (typos surface loudly). A missing
-required field (e.g. `library.path`) reports exactly which field and why.
+Only **FLAC** and **MP3** are ever accepted (`--format flac,mp3`). Names in
+`name_format` come from Spotify: `{artist}` is every credited artist joined
+with ", ".
 
-`sync.extra_args` is the escape hatch: any sockseek option selecta doesn't
-surface can be passed straight through — it is appended last, so it wins.
+Downloads land in `<library>/.incoming/` first and are moved into place once
+their tags are written.
 
-## `watchlist.yaml`
+## watchlist.yaml
 
 ```yaml
 entries:
-  - source: https://open.spotify.com/playlist/...
-    name: Inbox                # optional; shows up in the Grouping tag
-    overrides:                 # per-source, merged over `sync`
-      preferred_format: flac
+  - source: https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M
+    name: Inbox                # optional; defaults to the Spotify playlist name
 ```
 
-Entries are watchable **feeds** — manage them with `selecta add <source>`:
+Manage it with `selecta add` / `selecta unwatch` rather than by hand.
 
-- a Spotify playlist URL;
-- `spotify:liked` / `spotify:top` — your Liked Songs / Top Tracks (needs the
-  scopes from `selecta spotify-auth`, once);
-- a local `.txt` list (one `Artist - Title` per line, `#` comments; stored as
-  an absolute path). Missing lines are searched on Soulseek every run; deleted
-  lines show up under "removed from playlist" in `status`.
-
-For a one-off track, use `selecta enqueue "Artist - Title"` instead; it goes
-into the queue, not the watchlist. Manual imports (`selecta import --playlist X`)
-create playlists with source `manual:X` — same membership tracking, and the
-name rides in the file's Comment tag (`From X`).
-
-## `.env` (secrets only)
+## .env (secrets)
 
 ```
-SLSK_USER=              SLSK_PASS=
-SPOTIFY_CLIENT_ID=      SPOTIFY_CLIENT_SECRET=
-SPOTIFY_REFRESH_TOKEN=  # from the one-time browser login (see README "Before you start")
+SLSK_USER=...
+SLSK_PASS=...
+SPOTIFY_CLIENT_ID=...
+SPOTIFY_CLIENT_SECRET=...
+SPOTIFY_REFRESH_TOKEN=...      # written by `selecta spotify-auth`
 ```
 
-Never put secrets in YAML, never pass them as CLI flags (shell history), never
-commit `.env`. The `init` wizard writes it `0600`.
+Secrets live only here (mode 0600) — never in YAML, CLI flags, or logs. The
+Soulseek login reaches sockseek through a throwaway 0600 config file that is
+deleted when the run ends.
 
+## Data directory
 
-## Web UI
-
-`selecta serve` starts a local server on `127.0.0.1:8765` (`--port` to change,
-`--open` to launch a browser). It reads the same `settings.yaml` and
-`pipeline.db` as the CLI, so the two are interchangeable — anything started in
-the browser is visible to `selecta status` in a terminal, and the reverse.
-
-Only one pipeline run happens at a time, across both front-ends. Whichever asks
-second is refused with `a run is already in progress (pid N)` rather than
-racing: two concurrent runs would mean two downloaders writing into one library
-and two writers on one SQLite file. Read-only commands (`status`, `history`) and
-watchlist edits are never blocked.
-
-The printed URL carries a per-session token. Endpoints that change state require
-it, because binding loopback alone would let any page open in the same browser
-drive your pipeline unseen. The token lives in memory only — it is never written
-to disk or to the log. Cross-origin requests are refused outright.
-
-The browser cannot edit `settings.yaml`; config stays file-first.
+| Path | What |
+|---|---|
+| `pipeline.db` | the SQLite ledger |
+| `bin/sockseek-<version>` | the pinned downloader |
+| `_request.csv`, `_download_index.csv` | the last run's request and sockseek's report |
+| `logs/` | when `--log-file` points there |

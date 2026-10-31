@@ -16,18 +16,19 @@ of the removed v0.2 features).
   beats writing noise. The schema columns were dropped in migration `_m0008`;
   the removed code is in git history before that commit.
 
-- **Beatgrid / cue generation** — precompute beatgrids and hot cues instead of
-  letting rekordbox do it on import.
 - **Transfer module** — sync the tagged library to the DJ machine (Syncthing /
   rsync) as a pipeline step.
-- **Mixed In Key backend** — an alternative KeyProvider for people who own MIK.
-- **Smart crates** — auto-generate playlists/crates from analysis (genre, mood,
-  BPM range, Camelot-compatible sets).
 - **M3U export** — write per-playlist .m3u files from the recorded
   playlist membership, next to the library.
 - **Per-platform sockseek SHA-256 pinning** — `ensure_sldl` already accepts
   `expected_sha256`; record per-asset checksums at pin-bump time.
-- **Spotify metadata enrichment** — the API still exposes per-track
-  `duration_ms` (validate Soulseek candidates by length for `enqueue` queries),
-  album `release_date` + `label` (year/label tags — label crates), and artist
-  `genres` (blend with the Essentia genre when the model is unsure).
+- **Spotify metadata enrichment** — album `release_date` + `label` and artist
+  `genres` could ride into the year/label/genre tags.
+- **Removed in 0.4.0, when selecta became a Spotify downloader** (all in git
+  history before that release):
+  - **Audio analysis** — BPM, key → Camelot (Essentia + keyfinder-cli) and
+    genre, plus the rekordbox tag writer (Camelot in KEY, playlists in Comments).
+  - **Importing your own files** — `selecta import`, the watched inbox folder,
+    and `selecta scan` adopting untracked library files.
+  - **WAV/AIFF → FLAC transcoding** — moot now that only FLAC/MP3 are accepted.
+  - **Liked Songs / Top Tracks / local `.txt` list feeds.**

@@ -1,86 +1,49 @@
-# Spotify: what selecta uses, and what's possible
+# Spotify
 
-This page covers three things: **what selecta does with Spotify today**, **how to
-set up the developer app**, and **notes on going further** — using the API to keep
-track of and reorganise your music and playlists.
+Spotify is selecta's source of truth for *what* a track is. It is read-only —
+selecta never modifies your playlists — and it never asks for audio features
+(Spotify deprecated `audio-features` / `audio-analysis` in Nov 2024).
 
-## What selecta uses today (minimal, on purpose)
+## What selecta reads
 
-selecta touches exactly one Spotify endpoint: **`playlist_items`** — it reads the
-*track listing* (artist, title, Spotify URI) of a playlist, with pagination.
-That's it. See [`src/selecta/spotify.py`](../src/selecta/spotify.py).
+| Call | Used for |
+|---|---|
+| playlist name + `playlist_items` | every watched playlist, on every sync |
+| `track` | `selecta enqueue <spotify track url>` |
+| `search` (type=track, top hit) | `selecta enqueue "artist - title"` |
 
-- **Auth:** the app-only **Client Credentials** flow (no user login). This can
-  read **public** playlists and catalog data, nothing user-private.
-- **What it does with the listing:** feeds the tracks into the download queue,
-  and records playlist → track membership in SQLite (`playlists` +
-  `playlist_tracks`). On every `run`, watched playlists are re-polled, so tracks
-  you *add* to a playlist get picked up automatically. This is the "keep track of
-  a playlist over time" behaviour, already built.
-- **What it deliberately does NOT use:** `audio-features` / `audio-analysis`.
-  Spotify **deprecated** those (and `recommendations`, `related-artists`,
-  featured/category playlists, and preview URLs) for new apps in **Nov 2024**.
-  Every audio trait — BPM, key/Camelot, genre — is computed
-  **locally** by Essentia/keyfinder instead. This is the key constraint below.
+From each track it keeps the Spotify id, ISRC, every credited artist, title,
+album and duration. Those drive everything downstream:
 
-## Setting up the developer app (5 minutes)
+- **dedup before download** — match on Spotify id, then ISRC (the same
+  recording under another id, e.g. a single and its album cut), then the
+  normalized primary artist + title;
+- **the Soulseek search** — primary artist, title, album and length (sockseek
+  rejects files more than `length_tolerance_s` off);
+- **the file's tags** — artist, title, album, ISRC, and `SPOTIFY_TRACK_ID`.
 
-1. Go to the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard)
-   and log in with your normal Spotify account.
-2. **Create app** → give it any name/description. For the current read-only
-   feature you don't need a redirect URI; for the OAuth features below, add a
-   Redirect URI (e.g. `http://localhost:8888/callback`).
-3. Copy the **Client ID** and **Client Secret**.
-4. Put them where selecta reads secrets — either run `./setup.sh` (it prompts for
-   them) or add to `.env`:
-   ```
-   SPOTIFY_CLIENT_ID=...
-   SPOTIFY_CLIENT_SECRET=...
-   ```
-5. Install the extra if running natively: `pip install 'selecta[spotify]'`
-   (already bundled in the Docker image).
+Local files, podcast episodes and withdrawn tracks in a playlist are skipped:
+there is nothing reliable to search for.
 
-That's all the current pipeline needs. The rest of this page is about *more*.
+## Setting up the developer app
 
-## The two auth modes (this decides what's possible)
+1. [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) →
+   **Create app**, tick **Web API**.
+2. Add the Redirect URI **exactly**: `http://127.0.0.1:48721/callback`.
+3. Under **User Management**, add the Spotify account you'll log in with.
+   (Spotify requires the app owner to have Premium.)
+4. Put the Client ID/secret in `.env` (`selecta init` asks for them).
+5. Run `selecta spotify-auth` once. It opens the browser, catches the callback
+   on 127.0.0.1:48721, and saves `SPOTIFY_REFRESH_TOKEN` to `.env`. Scopes:
+   `playlist-read-private`, `playlist-read-collaborative`.
 
-| | Client Credentials (today) | Authorization Code / OAuth (to add) |
-|---|---|---|
-| User login? | No | Yes (one browser consent, token cached) |
-| Public playlists / catalog / search | ✅ | ✅ |
-| **Your private playlists** | ❌ | ✅ (`playlist-read-private`) |
-| **Your Liked Songs / saved albums** | ❌ | ✅ (`user-library-read`) |
-| **Top tracks/artists, recently played** | ❌ | ✅ (`user-top-read`, `user-read-recently-played`) |
-| **Create / edit / reorder playlists** | ❌ | ✅ (`playlist-modify-public/-private`) |
-| **Follow / unfollow** | ❌ | ✅ (`user-follow-modify`) |
+Since 2025, dev-mode apps need a *user* token even for public playlists, so
+syncing without the refresh token fails with a message pointing at
+`spotify-auth`.
 
-So: **reading your whole library needs the OAuth flow — and selecta ships it**:
-run `selecta spotify-auth` once. It opens the browser, uses the same
-`http://127.0.0.1:48721/callback` redirect the app already whitelists, asks for
-`playlist-read-private`, `playlist-read-collaborative`, `user-library-read`,
-and `user-top-read`, and saves the refresh token into `.env`. After that,
-`selecta add spotify:liked` and `selecta add spotify:top` behave exactly like
-watched playlists. (Tokens minted by sockseek's own login lack the library
-scopes — if a poll 403s, re-run `selecta spotify-auth`.) Playlist *writing*
-scopes are still not requested — selecta never modifies your Spotify data.
+## When a read fails
 
-## Keeping track of your stuff
-
-Things that are practical to build on top of the API:
-
-- **Snapshot your library** — periodically pull every playlist + Liked Songs into
-  the local SQLite DB (playlists already have a table). Diff against last
-  snapshot to see **what you added/removed**, when, and in which playlist.
-- **"New since last run"** — the watchlist polling already detects additions to
-  *watched public* playlists; with OAuth this extends to your private ones and
-  Liked Songs, so anything you save on your phone flows into the download queue.
-- **Cross-playlist dedupe report** — find tracks that appear in many playlists, or
-  liked-but-not-in-any-playlist orphans.
-- **Provenance** — every downloaded file already knows which playlist(s) it came
-  from; that rides into the file's Comments tag for rekordbox crates.
-
-## Going further
-
-Ideas that build on this — OAuth login, private playlists / Liked Songs
-ingestion, library snapshot & diff, and writing analysis-driven playlists back
-to Spotify — live in [FUTURE.md](../FUTURE.md).
+A playlist that can't be read (outage, expired token, deleted upstream) is
+skipped for that run with its memberships untouched — an error never looks like
+every track being removed. Tracks already wanted still download. To retire a
+playlist you deleted on Spotify, `selecta unwatch` it.
