@@ -3,38 +3,36 @@
 
 Each step takes a :class:`Database` and a :class:`PipelineContext` and returns a
 result object describing what happened — including *why* it did nothing, so the
-caller can explain a no-op without re-deriving the reason. The CLI renders these;
-the scheduler could just as well log them. Keeping the orchestration here is what
-makes ``run`` testable without a Typer runner.
+caller can explain a no-op without re-deriving the reason. The CLI and the web
+UI both render these.
+
+``sync`` is reconcile → poll → download → ingest; ``run`` is sync → dedup.
 """
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from selecta.catalog import PollSummary
 from selecta.config import AppPaths, Secrets, Settings, Watchlist
-from selecta.db import Database
-from selecta.importer import ImportSummary
-from selecta.library import IngestSummary
-from selecta.queue import DrainSummary, PollSummary
-from selecta.sync import SyncSummary
+from selecta.db import Database, TrackStatus
+from selecta.library import DedupResult, IngestSummary, ReconcileResult
+from selecta.spotify import SpotifyAPI
+from selecta.sync import DownloadSummary, default_runner
 
 _log = logging.getLogger(__name__)
 
 __all__ = [
-    "DedupStep",
     "PipelineContext",
-    "PollDrainStep",
     "SkipReason",
     "SyncStep",
     "dedup_step",
     "ensure_downloader",
-    "inbox_step",
-    "poll_and_drain_step",
-    "scan_step",
+    "ingest_step",
     "sync_step",
 ]
 
@@ -43,8 +41,14 @@ class SkipReason(StrEnum):
     """Why a step did nothing. Rendered as advice, so each is actionable."""
 
     EMPTY_WATCHLIST = "empty_watchlist"
-    NO_CREDENTIALS = "no_credentials"
-    NOTHING_TO_DO = "nothing_to_do"
+    NO_SPOTIFY = "no_spotify"
+    NO_SOULSEEK_CREDENTIALS = "no_soulseek_credentials"
+
+
+def _default_spotify(secrets: Secrets) -> SpotifyAPI:
+    from selecta.spotify import connect
+
+    return connect(secrets)
 
 
 @dataclass(frozen=True)
@@ -55,26 +59,19 @@ class PipelineContext:
     settings: Settings
     secrets: Secrets
     watchlist: Watchlist
+    spotify: Callable[[Secrets], SpotifyAPI] = _default_spotify
+    runner: Callable[..., int] = default_runner  # runs sockseek; tests substitute a fake
 
 
 @dataclass
 class SyncStep:
-    skipped: SkipReason | None = None
-    sync: SyncSummary | None = None
-    ingest: IngestSummary | None = None
-
-
-@dataclass
-class PollDrainStep:
+    reconcile: ReconcileResult
     poll: PollSummary | None = None
-    drain: DrainSummary | None = None
-
-
-@dataclass
-class DedupStep:
-    forgotten: list[int] = field(default_factory=list)
-    kept: list[int] = field(default_factory=list)
-    removed: list[int] = field(default_factory=list)
+    poll_skipped: SkipReason | None = None
+    poll_error: str | None = None
+    download: DownloadSummary | None = None
+    download_skipped: SkipReason | None = None
+    ingest: IngestSummary | None = None
 
 
 def ensure_downloader(paths: AppPaths, settings: Settings) -> Path:
@@ -85,73 +82,65 @@ def ensure_downloader(paths: AppPaths, settings: Settings) -> Path:
 
 
 def sync_step(db: Database, ctx: PipelineContext) -> SyncStep:
-    """Download each watched source via sockseek, then organize what landed."""
-    from selecta.library import ingest_tracks
-    from selecta.sync import run_sync
+    """Bring the library up to date with every watched playlist.
+
+    1. reconcile — a downloaded file that went missing is wanted again;
+    2. poll — read each playlist from Spotify, want what the ledger lacks;
+    3. download — one sockseek run for every wanted track;
+    4. ingest — tag each new file with its Spotify metadata and place it.
+
+    A poll that cannot reach Spotify still lets already-wanted tracks download.
+    """
+    from selecta.catalog import poll_playlists
+    from selecta.library import ingest_tracks, reconcile, staging_dir
+    from selecta.spotify import SpotifyError
+    from selecta.sync import download_wanted
+
+    result = SyncStep(reconcile=reconcile(db))
 
     if not ctx.watchlist.entries:
-        return SyncStep(skipped=SkipReason.EMPTY_WATCHLIST)
-    if not (ctx.secrets.slsk_user and ctx.secrets.slsk_pass):
-        return SyncStep(skipped=SkipReason.NO_CREDENTIALS)
+        result.poll_skipped = SkipReason.EMPTY_WATCHLIST
+    else:
+        try:
+            api = ctx.spotify(ctx.secrets)
+        except SpotifyError as exc:
+            result.poll_skipped = SkipReason.NO_SPOTIFY
+            result.poll_error = str(exc)
+        else:
+            result.poll = poll_playlists(db, ctx.watchlist.entries, api)
 
-    summary = run_sync(
-        db,
-        settings=ctx.settings,
-        entries=ctx.watchlist.entries,
-        secrets=ctx.secrets,
-        binary=ensure_downloader(ctx.paths, ctx.settings),
-        # Download straight into the library: sockseek's skip-existing check
-        # then sees what is already there instead of re-fetching it, and there
-        # is exactly one place files ever live. Ingest renames in place.
-        output_dir=ctx.settings.library.path,
-        work_dir=ctx.paths.data_dir,
-    )
-    # Ingest organizes downloads into the library layout (WAV→FLAC, name_format).
-    return SyncStep(sync=summary, ingest=ingest_tracks(db, ctx.settings))
-
-
-def poll_and_drain_step(db: Database, ctx: PipelineContext) -> PollDrainStep:
-    """Poll watched feeds into the queue, then drain whatever is pending."""
-    from selecta.db import QueueStatus
-    from selecta.feeds import resolve_feed
-    from selecta.library import ingest_tracks
-    from selecta.queue import drain_queue, poll_playlists
-
-    result = PollDrainStep()
-    if any(resolve_feed(entry.source) is not None for entry in ctx.watchlist.entries):
-        result.poll = poll_playlists(db, ctx.watchlist.entries, ctx.secrets)
-
-    if db.queue_by_status(QueueStatus.PENDING):
-        result.drain = drain_queue(
+    wanted = db.tracks_by_status(TrackStatus.WANTED)
+    if wanted and not (ctx.secrets.slsk_user and ctx.secrets.slsk_pass):
+        result.download_skipped = SkipReason.NO_SOULSEEK_CREDENTIALS
+    elif wanted:
+        run_id = db.start_sync_run()
+        result.download = download_wanted(
             db,
-            ctx.settings,
-            ctx.secrets,
+            wanted,
+            settings=ctx.settings,
+            secrets=ctx.secrets,
             binary=ensure_downloader(ctx.paths, ctx.settings),
-            output_dir=ctx.settings.library.path,
+            staging_dir=staging_dir(ctx.settings),
             work_dir=ctx.paths.data_dir,
+            runner=ctx.runner,
         )
-        ingest_tracks(db, ctx.settings)
+        db.finish_sync_run(
+            run_id, added=result.download.downloaded, failed=result.download.missed
+        )
+
+    result.ingest = ingest_tracks(db, ctx.settings)
     return result
 
 
-def inbox_step(db: Database, ctx: PipelineContext) -> ImportSummary | None:
-    """Sweep the watched inbox folder, if one is configured. ``None`` if not."""
-    from selecta.importer import sweep_inbox
+def ingest_step(db: Database, ctx: PipelineContext) -> IngestSummary:
+    """Tag and place already-downloaded files, without polling or downloading."""
+    from selecta.library import ingest_tracks
 
-    return sweep_inbox(db, ctx.settings)
-
-
-def scan_step(db: Database, ctx: PipelineContext) -> ImportSummary | None:
-    """Adopt untracked audio already in the library. ``None`` if it's missing."""
-    from selecta.importer import scan_library
-
-    return scan_library(db, ctx.settings)
+    return ingest_tracks(db, ctx.settings)
 
 
-def dedup_step(db: Database) -> DedupStep:
-    """Reconcile the ledger against disk, then collapse duplicate recordings."""
-    from selecta.library import dedup, reconcile
+def dedup_step(db: Database) -> DedupResult:
+    """Collapse duplicate recordings among the files selecta owns."""
+    from selecta.library import dedup
 
-    gone = reconcile(db)
-    result = dedup(db)
-    return DedupStep(forgotten=gone.forgotten, kept=result.kept, removed=result.removed)
+    return dedup(db)

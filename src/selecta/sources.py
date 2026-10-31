@@ -19,7 +19,7 @@ from selecta.config import (
     remove_watchlist_entry,
 )
 from selecta.db import Database
-from selecta.feeds import canonical_source, is_feed_source
+from selecta.spotify import is_playlist_ref
 
 __all__ = ["AddedSource", "SourceError", "UnwatchedSource", "add_source", "unwatch_source"]
 
@@ -43,15 +43,13 @@ class UnwatchedSource:
 
 
 def add_source(config_dir: Path, source: str, name: str | None = None) -> AddedSource:
-    """Watch a Spotify playlist URL or a local .txt list."""
-    if not is_feed_source(source):
+    """Watch a Spotify playlist."""
+    if not is_playlist_ref(source):
         raise SourceError(
-            f"{source!r} is not a watchable source. The watchlist holds Spotify "
-            "playlist URLs and local .txt lists; use the queue for a single track."
+            f"{source!r} is not a Spotify playlist link. The watchlist holds playlists; "
+            "queue a single track instead."
         )
-    resolved = canonical_source(source)
-    if resolved.endswith(".txt") and not Path(resolved).is_file():
-        raise SourceError(f"Local list not found: {resolved}")
+    resolved = source.strip()
     watchlist = add_watchlist_entry(config_dir, WatchlistEntry(source=resolved, name=name))
     return AddedSource(source=resolved, total=len(watchlist.entries))
 
@@ -62,7 +60,7 @@ def unwatch_source(db: Database, config_dir: Path, source: str) -> UnwatchedSour
     Accepts the source URL/path or the friendly name. Files stay on disk —
     ``prune`` is the separate, explicit step that deletes them.
     """
-    resolved = canonical_source(source)
+    resolved = source.strip()
     watchlist = load_watchlist(config_dir)
     entry = next(
         (
@@ -86,9 +84,11 @@ def unwatch_source(db: Database, config_dir: Path, source: str) -> UnwatchedSour
 
     playlist_id, display = found
     marked = 0
-    for track in db.tracks_in_playlist(playlist_id):
+    for track in db.tracks_in_playlist(playlist_id, active_only=True):
         db.mark_membership_removed(playlist_id, track.id)
         marked += 1
+    # Tracks that were only wanted for this playlist need no download now.
+    db.drop_unwanted()
     return UnwatchedSource(
         source=entry.source if entry else resolved,
         display=display,

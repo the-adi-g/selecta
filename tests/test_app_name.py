@@ -1,7 +1,7 @@
 """The project name exists structurally in two places, never as a literal.
 
 ``CLAUDE.md`` golden rule: every *runtime* use of the name (CLI name, config and
-data dirs, db/log paths, log prefixes, tag owner, install hints) derives from
+data dirs, db/log paths, log prefixes, user-facing messages) derives from
 :data:`selecta.APP_NAME`. This module is the guard that keeps a stray literal
 from creeping back in — it is the rule most likely to regress, because writing
 the name out is always the shorter thing to type.
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from selecta import APP_NAME, install_hint
+from selecta import APP_NAME
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "selecta"
 
@@ -67,9 +67,4 @@ def test_no_hardcoded_app_name_in_string_literals(path: Path) -> None:
         "Runtime uses of the project name must derive from APP_NAME "
         f"(see CLAUDE.md): {offenders}"
     )
-
-
-def test_install_hint_tracks_app_name() -> None:
-    assert install_hint("analysis") == f"pip install '{APP_NAME}[analysis]'"
-
 

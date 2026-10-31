@@ -53,10 +53,10 @@ def test_env_overrides_file_overrides_default(config_dir: Path) -> None:
     assert settings2.schedule.interval_minutes == 5
 
 
-def test_env_can_override_nested_bool(config_dir: Path) -> None:
-    env = {f"{APP_NAME.upper()}_LIBRARY__TRANSCODE_TO_FLAC": "false"}
+def test_env_can_override_a_nested_number(config_dir: Path) -> None:
+    env = {f"{APP_NAME.upper()}_SYNC__LENGTH_TOLERANCE_S": "10"}
     settings = load_settings(config_dir, env=env)
-    assert settings.library.transcode_to_flac is False
+    assert settings.sync.length_tolerance_s == 10
 
 
 def test_missing_required_library_path_is_clear_error(tmp_path: Path) -> None:
@@ -102,7 +102,7 @@ def test_watchlist_loads_entries(config_dir: Path) -> None:
     wl = load_watchlist(config_dir)
     assert len(wl.entries) == 1
     assert wl.entries[0].name == "Inbox"
-    assert wl.entries[0].overrides == {"preferred_format": "flac"}
+    assert wl.entries[0].name == "Inbox"
 
 
 def test_watchlist_empty_when_absent(tmp_path: Path) -> None:
@@ -143,3 +143,20 @@ def test_paths_env_redirect(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     monkeypatch.setenv(f"{APP_NAME.upper()}_CONFIG_DIR", str(tmp_path / "envcfg"))
     paths = resolve_paths()
     assert paths.config_dir == tmp_path / "envcfg"
+
+
+@pytest.mark.parametrize("kbps", [256, 0])
+def test_the_bitrate_floor_cannot_go_below_320(tmp_path: Path, kbps: int) -> None:
+    (tmp_path / "settings.yaml").write_text(
+        f"library:\n  path: /m\nsync:\n  min_bitrate_kbps: {kbps}\n", encoding="utf-8"
+    )
+    with pytest.raises(ConfigError, match="min_bitrate_kbps"):
+        load_settings(tmp_path, env={})
+
+
+def test_only_flac_and_mp3_are_accepted_formats(tmp_path: Path) -> None:
+    (tmp_path / "settings.yaml").write_text(
+        "library:\n  path: /m\nsync:\n  preferred_format: m4a\n", encoding="utf-8"
+    )
+    with pytest.raises(ConfigError, match="preferred_format"):
+        load_settings(tmp_path, env={})

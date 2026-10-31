@@ -1,13 +1,13 @@
-"""Phase 2: schema/migrations, idempotent upserts, status transitions, queries."""
+"""The ledger: schema, lifecycle transitions, memberships, and their history."""
 
 from __future__ import annotations
 
-import sqlite3
 from pathlib import Path
 
 import pytest
 
-from selecta.db import _MIGRATIONS, Database, TrackStatus, connect, migrate
+from conftest import track
+from selecta.db import Database, EventKind, SchemaError, TrackStatus, connect, migrate
 
 
 @pytest.fixture
@@ -15,281 +15,171 @@ def db() -> Database:
     return Database.open(":memory:")
 
 
+def _kinds(db: Database) -> list[str]:
+    return [e.kind for e in db.events_since("1970")]
+
+
 def test_migrations_create_all_tables(db: Database) -> None:
-    rows = db.conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
-    ).fetchall()
-    names = {r["name"] for r in rows}
-    assert {
-        "tracks",
-        "playlists",
-        "playlist_tracks",
-        "sync_runs",
-        "events",
-        "schema_version",
-    } <= names
+    names = {
+        r["name"]
+        for r in db.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    assert {"tracks", "playlists", "playlist_tracks", "sync_runs", "events"} <= names
 
 
 def test_migrate_is_idempotent() -> None:
     conn = connect(":memory:")
-    v1 = migrate(conn)
-    v2 = migrate(conn)  # second call must be a no-op
-    assert v1 == v2 >= 1
+    assert migrate(conn) == migrate(conn) >= 1
 
 
-def test_upsert_is_idempotent_on_content_hash(db: Database) -> None:
-    first = db.upsert_track(content_hash="abc", filepath="/a.flac", title="A")
-    second = db.upsert_track(content_hash="abc", filepath="/moved/a.flac", title="A")
-    assert first == second  # same row
-    assert db.conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
-    # Mutable metadata updated (file moved); identity preserved.
-    track = db.get_track(first)
-    assert track is not None and track.filepath == "/moved/a.flac"
-
-
-def test_upsert_does_not_demote_status(db: Database) -> None:
-    tid = db.upsert_track(content_hash="h", filepath="/x.flac")
-    db.set_status(tid, TrackStatus.ANALYZED)
-    # Re-ingesting the same content must not reset status to 'downloaded'.
-    db.upsert_track(content_hash="h", filepath="/x.flac")
-    track = db.get_track(tid)
-    assert track is not None and track.status == TrackStatus.ANALYZED.value
-
-
-def test_status_transitions_and_counts(db: Database) -> None:
-    a = db.upsert_track(content_hash="a", filepath="/a")
-    b = db.upsert_track(content_hash="b", filepath="/b")
-    db.set_status(a, TrackStatus.ANALYZED)
-    assert {t.id for t in db.tracks_by_status(TrackStatus.DOWNLOADED)} == {b}
-    assert {t.id for t in db.tracks_by_status(TrackStatus.ANALYZED)} == {a}
-    counts = db.status_counts()
-    assert counts == {"downloaded": 1, "analyzed": 1, "tagged": 0}
-
-
-def test_playlist_membership_many_to_many(db: Database) -> None:
-    p1 = db.upsert_playlist("spotify://1", "One")
-    p2 = db.upsert_playlist("spotify://2", "Two")
-    t = db.upsert_track(content_hash="t", filepath="/t")
-    db.add_membership(p1, t)
-    db.add_membership(p2, t)
-    db.add_membership(p1, t)  # idempotent
-    assert [tr.id for tr in db.tracks_in_playlist(p1)] == [t]
-    assert db.conn.execute("SELECT COUNT(*) FROM playlist_tracks").fetchone()[0] == 2
-
-
-def test_upsert_playlist_is_idempotent_on_source(db: Database) -> None:
-    a = db.upsert_playlist("spotify://x")
-    b = db.upsert_playlist("spotify://x", "Named")
-    assert a == b
-
-
-def test_sync_run_lifecycle(db: Database) -> None:
-    run_id = db.start_sync_run()
-    db.finish_sync_run(run_id, added=3, failed=1)
-    last = db.last_sync_run()
-    assert last is not None
-    assert last.id == run_id and last.added == 3 and last.failed == 1
-    assert last.finished_at is not None
-
-
-def test_foreign_key_cascade_on_track_delete(db: Database) -> None:
-    tid = db.upsert_track(content_hash="a", filepath="/a")
-    pid = db.upsert_playlist("spotify:playlist:p", "P")
-    db.add_membership(pid, tid)
-    db.conn.execute("DELETE FROM tracks WHERE id = ?", (tid,))
-    db.conn.commit()
-    assert db.tracks_in_playlist(pid) == []  # cascaded
+def test_a_database_from_the_old_schema_is_refused() -> None:
+    conn = connect(":memory:")
+    conn.execute("CREATE TABLE schema_version (version INTEGER NOT NULL)")
+    conn.execute("INSERT INTO schema_version (version) VALUES (9)")
+    conn.commit()
+    with pytest.raises(SchemaError, match="pipeline.db"):
+        Database(conn)
 
 
 def test_on_disk_db_creates_parent_dir(tmp_path: Path) -> None:
-    db_path = tmp_path / "nested" / "pipeline.db"
-    with Database.open(db_path) as database:
-        database.upsert_track(content_hash="a", filepath="/a")
-    assert db_path.exists()
+    path = tmp_path / "nested" / "pipeline.db"
+    with Database.open(path) as database:
+        database.add_wanted(track("Glue"))
+    assert path.exists()
 
 
-def test_channel_migration_backfills_sync() -> None:
-    # A pre-m7 database's existing tracks must come out with channel='sync'.
-    from selecta.db import _MIGRATIONS, connect, migrate
-
-    conn = connect(":memory:")
-    for step in _MIGRATIONS[:6]:
-        step.apply(conn)
-    conn.execute("INSERT INTO tracks (content_hash, filepath, status, added_at) "
-                 "VALUES ('h', '/a.flac', 'tagged', 'now')")
-    conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
-    conn.execute("INSERT INTO schema_version (version) VALUES (6)")
-    migrate(conn)
-    assert conn.execute("SELECT channel FROM tracks").fetchone()[0] == "sync"
-
-
-def test_upsert_preserves_channel_on_conflict(db: Database) -> None:
-    from selecta.db import SourceChannel
-
-    track_id = db.upsert_track(content_hash="c1", filepath="/a.flac",
-                               channel=SourceChannel.IMPORT)
-    db.upsert_track(content_hash="c1", filepath="/b.flac", channel=SourceChannel.SYNC)
-    track = db.get_track(track_id)
-    assert track is not None and track.channel == "import"
-
-
-def test_upsert_emits_single_track_added_event(db: Database) -> None:
-    from selecta.db import EventKind
-
-    db.upsert_track(content_hash="e1", filepath="/a.flac", title="Glue", artist="Bicep")
-    db.upsert_track(content_hash="e1", filepath="/a.flac", title="Glue", artist="Bicep")
-    events = db.events_since("1970")
-    added = [e for e in events if e.kind == EventKind.TRACK_ADDED.value]
-    assert len(added) == 1
-    assert added[0].title == "Glue" and added[0].artist == "Bicep"
-    assert added[0].detail == "channel=sync"
-
-
-def test_record_event_roundtrip(db: Database) -> None:
-    from selecta.db import EventKind
-
-    db.record_event(EventKind.TRACK_FORGOTTEN, track_id=99, title="Gone", detail="/x.flac")
-    db.conn.commit()
-    events = db.events_since("1970")
-    assert len(events) == 1
-    ev = events[0]
-    assert ev.kind == "track_forgotten" and ev.track_id == 99 and ev.detail == "/x.flac"
-    assert db.events_since("9999") == []
-
-
-def test_migrations_registered_in_numeric_order() -> None:
-    # The registry is definition-ordered and index == schema version, so a
-    # migration defined out of order re-runs an old step on existing DBs.
-    from selecta.db import _MIGRATIONS
-
-    names = [step.name for step in _MIGRATIONS]
-    assert names == sorted(names), names
-
-
-# --------------------------------------------------------------------------- #
-# Connection pragmas + batched writes
-# --------------------------------------------------------------------------- #
-
-
-def test_on_disk_connection_uses_wal_and_a_busy_timeout(tmp_path: Path) -> None:
-    """WAL + a busy timeout let a scheduled run and a manual CLI call coexist."""
-    conn = connect(tmp_path / "pipeline.db")
-    assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
-    assert conn.execute("PRAGMA busy_timeout").fetchone()[0] > 0
-    assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
-    conn.close()
-
-
-def test_memory_connection_skips_wal(tmp_path: Path) -> None:
-    # WAL needs a file; :memory: must not be asked for it.
-    conn = connect(":memory:")
-    assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "memory"
-    conn.close()
-
-
-def test_batch_commits_once_at_the_end(tmp_path: Path) -> None:
-    db = Database.open(tmp_path / "p.db")
-    reader = connect(tmp_path / "p.db")
-    with db.batch():
-        db.upsert_track(content_hash="a", filepath="/a.flac")
-        db.upsert_track(content_hash="b", filepath="/b.flac")
-        # Uncommitted: a separate connection must not see the rows yet.
-        assert reader.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 0
-    assert reader.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 2
-    reader.close()
-    db.close()
-
-
-def test_batch_rolls_back_on_error(tmp_path: Path) -> None:
-    db = Database.open(tmp_path / "p.db")
-    db.upsert_track(content_hash="keep", filepath="/keep.flac")
-    with pytest.raises(RuntimeError):
-        with db.batch():
-            db.upsert_track(content_hash="dropped", filepath="/dropped.flac")
-            raise RuntimeError("boom")
-    assert db.get_track_by_hash("dropped") is None
-    assert db.get_track_by_hash("keep") is not None
-    db.close()
-
-
-def test_batch_nests_without_committing_early(tmp_path: Path) -> None:
-    """poll_playlists batches around enqueue, which may batch again."""
-    db = Database.open(tmp_path / "p.db")
-    reader = connect(tmp_path / "p.db")
-    with db.batch():
-        with db.batch():
-            db.upsert_track(content_hash="a", filepath="/a.flac")
-        # The inner block must not have committed — the outer one owns it.
-        assert reader.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 0
-    assert reader.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
-    reader.close()
-    db.close()
-
-
-def test_writes_commit_immediately_outside_a_batch(tmp_path: Path) -> None:
-    """Per-write durability stays the default; batching is opt-in."""
-    db = Database.open(tmp_path / "p.db")
-    reader = connect(tmp_path / "p.db")
-    db.upsert_track(content_hash="a", filepath="/a.flac")
-    assert reader.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
-    reader.close()
-    db.close()
-
-
-# --------------------------------------------------------------------------- #
-# Migration atomicity
-# --------------------------------------------------------------------------- #
-
-
-def test_a_failing_migration_leaves_no_half_applied_schema(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The failure this guards: a partially-applied migration, unrecoverable.
-
-    executescript() commits each statement as it goes, so a script that died
-    halfway left its earlier statements on disk while schema_version stayed
-    behind. The next run replayed the migration from the top and hit "duplicate
-    column name" — forever, with no way out but hand-editing the database.
-    """
-    import selecta.db as db_module
-
-    good = db_module._Migration(
-        name="_m9001_good", statements=("CREATE TABLE first_step (id INTEGER)",)
+def test_add_wanted_stores_the_spotify_metadata(db: Database) -> None:
+    tid = db.add_wanted(
+        track("Glue", artists=("Bicep", "Hammer"), spotify_id="s1", isrc="GB1", album="Bicep")
     )
-    broken = db_module._Migration(
-        name="_m9002_broken",
-        statements=(
-            "ALTER TABLE first_step ADD COLUMN partly TEXT",
-            "THIS IS NOT SQL",  # fails after the column was added
-        ),
+    row = db.get_track(tid)
+    assert row is not None
+    assert (row.spotify_id, row.artist, row.artists, row.title) == (
+        "s1", "Bicep", "Bicep, Hammer", "Glue"
     )
-    monkeypatch.setattr(db_module, "_MIGRATIONS", [good, broken])
-
-    path = tmp_path / "p.db"
-    conn = connect(path)
-    with pytest.raises(sqlite3.OperationalError):
-        migrate(conn)
-
-    version = conn.execute("SELECT version FROM schema_version").fetchone()[0]
-    assert version == 1, "only the migration that completed may be recorded"
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(first_step)")}
-    assert columns == {"id"}, "the failed migration's first statement was rolled back"
-    conn.close()
-
-    # And because nothing half-landed, a fixed migration applies cleanly.
-    fixed = db_module._Migration(
-        name="_m9002_broken", statements=("ALTER TABLE first_step ADD COLUMN partly TEXT",)
-    )
-    monkeypatch.setattr(db_module, "_MIGRATIONS", [good, fixed])
-    retried = connect(path)
-    assert migrate(retried) == 2
-    columns = {row[1] for row in retried.execute("PRAGMA table_info(first_step)")}
-    assert columns == {"id", "partly"}
-    retried.close()
+    assert row.album == "Bicep" and row.isrc == "GB1" and row.duration_ms == 200_000
+    assert row.status == TrackStatus.WANTED and not row.manual
 
 
-def test_every_migration_statement_is_a_single_statement() -> None:
-    """A multi-statement string would need executescript, which breaks atomicity."""
-    for step in _MIGRATIONS:
-        for statement in step.statements:
-            assert statement.strip().rstrip(";").count(";") == 0, (step.name, statement)
+def test_a_spotify_id_is_one_row(db: Database) -> None:
+    db.add_wanted(track("Glue", spotify_id="s1"))
+    with pytest.raises(Exception, match="UNIQUE"):
+        db.add_wanted(track("Glue", spotify_id="s1"))
+
+
+def test_download_then_ready_records_one_added_event(db: Database) -> None:
+    tid = db.add_wanted(track("Glue"))
+    db.record_attempt(tid, "no matching results")
+    assert db.record_download(tid, filepath="/in/a.flac", content_hash="h1", format="flac")
+    row = db.get_track(tid)
+    assert row is not None and row.status == TrackStatus.DOWNLOADED and row.note is None
+    db.mark_ready(tid, filepath="/lib/a.flac", content_hash="h2")
+    row = db.get_track(tid)
+    assert row is not None and row.status == TrackStatus.READY and row.content_hash == "h2"
+    assert _kinds(db) == [EventKind.TRACK_ADDED]
+
+
+def test_record_download_refuses_bytes_another_track_owns(db: Database) -> None:
+    a = db.add_wanted(track("A"))
+    b = db.add_wanted(track("B"))
+    assert db.record_download(a, filepath="/a", content_hash="same", format="flac")
+    assert not db.record_download(b, filepath="/b", content_hash="same", format="flac")
+    assert db.owner_of_hash("same").id == a  # type: ignore[union-attr]
+    assert db.get_track(b).status == TrackStatus.WANTED  # type: ignore[union-attr]
+
+
+def test_requeue_forgets_the_file(db: Database) -> None:
+    tid = db.add_wanted(track("Glue"))
+    db.record_download(tid, filepath="/a", content_hash="h", format="flac")
+    db.mark_ready(tid, filepath="/a", content_hash="h")
+    db.requeue(tid, "file went missing")
+    row = db.get_track(tid)
+    assert row is not None and row.status == TrackStatus.WANTED
+    assert row.filepath is None and row.content_hash is None and row.note == "file went missing"
+    assert EventKind.TRACK_REQUEUED in _kinds(db)
+
+
+def test_missed_tracks_are_wanted_rows_with_attempts(db: Database) -> None:
+    db.add_wanted(track("Untried"))
+    tried = db.add_wanted(track("Tried"))
+    db.record_attempt(tried, "no search results")
+    assert [t.id for t in db.missed_tracks()] == [tried]
+
+
+def test_membership_events_fire_only_on_change(db: Database) -> None:
+    pid = db.upsert_playlist("spotify:playlist:p", "Warmup")
+    tid = db.add_wanted(track("Glue"))
+    db.add_membership(pid, tid)
+    db.add_membership(pid, tid)  # re-asserted by every poll: no new event
+    db.mark_membership_removed(pid, tid)
+    db.mark_membership_removed(pid, tid)
+    db.add_membership(pid, tid)  # back again
+    assert _kinds(db) == [
+        EventKind.MEMBERSHIP_ADDED, EventKind.MEMBERSHIP_REMOVED, EventKind.MEMBERSHIP_ADDED
+    ]
+    assert all(e.detail == "Warmup" for e in db.events_since("1970"))
+
+
+def test_drop_unwanted_keeps_files_and_manual_requests(db: Database) -> None:
+    pid = db.upsert_playlist("spotify:playlist:p")
+    listed = db.add_wanted(track("Listed"))
+    db.add_membership(pid, listed)
+    dropped = db.add_wanted(track("Dropped"))
+    db.add_membership(pid, dropped)
+    db.mark_membership_removed(pid, dropped)
+    manual = db.add_wanted(track("Manual"), manual=True)
+    have = db.add_wanted(track("Have"))
+    db.record_download(have, filepath="/h", content_hash="h", format="flac")
+
+    assert db.drop_unwanted() == 1
+    assert {t.id for t in db.all_tracks()} == {listed, manual, have}
+
+
+def test_prunable_tracks_are_dropped_everywhere_and_not_manual(db: Database) -> None:
+    a = db.upsert_playlist("spotify:playlist:a")
+    b = db.upsert_playlist("spotify:playlist:b")
+
+    def downloaded(title: str, *, manual: bool = False) -> int:
+        tid = db.add_wanted(track(title), manual=manual)
+        db.record_download(tid, filepath=f"/{title}", content_hash=title, format="flac")
+        db.mark_ready(tid, filepath=f"/{title}", content_hash=title)
+        return tid
+
+    gone = downloaded("Gone")
+    db.add_membership(a, gone)
+    db.mark_membership_removed(a, gone)
+    still = downloaded("Still")  # dropped by a, but b still lists it
+    db.add_membership(a, still)
+    db.add_membership(b, still)
+    db.mark_membership_removed(a, still)
+    manual = downloaded("Manual", manual=True)
+    db.add_membership(a, manual)
+    db.mark_membership_removed(a, manual)
+
+    assert [t.id for t in db.prunable_tracks()] == [gone]
+    assert {t.title for _name, t in db.stale_memberships()} == {"Gone", "Still", "Manual"}
+    assert db.is_wanted_by_anyone(still) and db.is_wanted_by_anyone(manual)
+    assert not db.is_wanted_by_anyone(gone)
+
+
+def test_deleting_a_track_cascades_memberships(db: Database) -> None:
+    pid = db.upsert_playlist("spotify:playlist:p")
+    tid = db.add_wanted(track("Glue"))
+    db.add_membership(pid, tid)
+    db.delete_track(tid)
+    assert db.tracks_in_playlist(pid) == []
+
+
+def test_find_playlist_by_source_or_unique_name(db: Database) -> None:
+    pid = db.upsert_playlist("spotify:playlist:p", "Warmup ")
+    assert db.find_playlist("spotify:playlist:p") == (pid, "Warmup ")
+    assert db.find_playlist("warmup") == (pid, "Warmup ")
+    db.upsert_playlist("spotify:playlist:q", "warmup")
+    assert db.find_playlist("warmup") is None  # ambiguous: never guess
+
+
+def test_sync_runs_round_trip(db: Database) -> None:
+    run = db.start_sync_run()
+    db.finish_sync_run(run, added=3, failed=1)
+    last = db.last_sync_run()
+    assert last is not None and (last.added, last.failed) == (3, 1) and last.finished_at

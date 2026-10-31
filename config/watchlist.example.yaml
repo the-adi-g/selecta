@@ -5,6 +5,3 @@
 entries:
   - source: https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M
     name: Inbox
-    # Optional per-source overrides merged over the global `sync` settings:
-    overrides:
-      preferred_format: flac

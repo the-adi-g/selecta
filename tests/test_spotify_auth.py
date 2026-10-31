@@ -40,7 +40,7 @@ def test_run_auth_flow_happy_path() -> None:
     token, granted = run_auth_flow(
         _SECRETS, opener=opener, code_waiter=waiter, exchanger=exchanger
     )
-    assert token == "rt-123" and "user-library-read" in granted
+    assert token == "rt-123" and "playlist-read-private" in granted
     assert opened and "accounts.spotify.com" in opened[0]
 
 

@@ -1,4 +1,4 @@
-"""selecta — automate a DJ's Spotify → Soulseek → analyze → tag music pipeline.
+"""selecta — keep Spotify playlists downloaded from Soulseek into one deduplicated library.
 
 The project's runtime identity flows from a single source of truth. The name
 lives *structurally* in only two places — this package directory and
@@ -24,13 +24,4 @@ except PackageNotFoundError:  # running from a source checkout without an instal
     APP_NAME = _DIST_NAME
     __version__ = "0.0.0"
 
-def install_hint(extra: str) -> str:
-    """The pip command that installs one of our optional extras.
-
-    Centralised so the distribution name in user-facing install advice tracks
-    :data:`APP_NAME` instead of being spelled out in every module that raises.
-    """
-    return f"pip install '{APP_NAME}[{extra}]'"
-
-
-__all__ = ["APP_NAME", "__version__", "install_hint"]
+__all__ = ["APP_NAME", "__version__"]

@@ -1,33 +1,34 @@
-"""Phase 3: sldl provisioning, invocation rendering, index parsing, and sync.
+"""sockseek: provisioning, the request CSV, invocation, index parsing, and a run.
 
-Everything that would touch the network (binary download, sldl execution) is
-mocked. No real Soulseek, no real downloads.
+Everything that would touch the network (binary download, sockseek itself) is
+faked. No real Soulseek, no real downloads.
 """
 
 from __future__ import annotations
 
+import csv
 import io
+import stat
 import tarfile
 import zipfile
 from pathlib import Path
 
 import pytest
 
-from selecta.config import Secrets, Settings, WatchlistEntry
-from selecta.db import Database, TrackStatus
+from conftest import FakeSockseek, track
+from selecta.config import Secrets, Settings
+from selecta.db import Database, Track, TrackStatus
 from selecta.hashing import hash_bytes
 from selecta.sync import (
-    IndexEntry,
     SldlError,
-    _record_index,
     detect_platform,
+    download_wanted,
     ensure_sldl,
-    index_filename,
     parse_index,
     render_invocation,
-    run_sync,
     sldl_asset_name,
     sldl_asset_url,
+    write_request_csv,
 )
 
 
@@ -174,521 +175,261 @@ def test_ensure_sldl_checksum_match_ok(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Invocation rendering
+# Request CSV + invocation
 # --------------------------------------------------------------------------- #
 
 
-def test_render_invocation_includes_source_and_format(tmp_path: Path) -> None:
-    settings = _settings(tmp_path)
-    entry = WatchlistEntry(source="spotify://playlist/x")
-    inv = render_invocation(
-        binary=Path("/bin/sldl"),
-        entry=entry,
-        settings=settings,
-        secrets=Secrets(),
-        output_dir=tmp_path / "out",
-        index_path=tmp_path / "i.csv",
-    )
-    assert inv.argv[1] == "spotify://playlist/x"  # input is positional in v3
-    assert "--input" not in inv.argv
-    assert "--output-dir" in inv.argv
-    assert "--pref-format" in inv.argv
-    assert "flac" in inv.argv
+def _wanted(db: Database, *tracks_: object) -> list[Track]:
+    for t in tracks_:
+        db.add_wanted(t)  # type: ignore[arg-type]
+    return db.tracks_by_status(TrackStatus.WANTED)
 
 
-def test_record_index_rejects_empty_downloads(tmp_path: Path) -> None:
-    """sockseek can report Done having written nothing (peer dropped mid-transfer)."""
+def test_request_csv_carries_primary_artist_title_album_and_seconds(tmp_path: Path) -> None:
     db = Database.open(":memory:")
-    out = tmp_path / "out"
-    out.mkdir()
-    (out / "good.flac").write_bytes(b"AUDIO")
-    (out / "husk.flac").write_bytes(b"")
-    entries = [
-        IndexEntry(filepath="good.flac", artist="Bicep", title="Glue", album=None,
-                   state="1", succeeded=True),
-        IndexEntry(filepath="husk.flac", artist="Bicep", title="Opal", album=None,
-                   state="1", succeeded=True),
-    ]
-
-    added, failed, ids = _record_index(
-        db, entries, index_path=out / "i.csv", output_dir=out, playlist_id=None
-    )
-
-    assert added == 1 and failed == 1 and len(ids) == 1
-    assert db.get_track(ids[0]).title == "Glue"
-    assert (out / "husk.flac").exists()  # left on disk; we only decline to register it
-
-
-def test_render_invocation_skips_existing_by_tag(tmp_path: Path) -> None:
-    """Default skip-mode is sockseek's own per-source index, which cannot see
-    the rest of the library — so every playlist re-downloads what we own."""
-    inv = render_invocation(
-        binary=Path("/bin/sldl"),
-        entry=WatchlistEntry(source="spotify://playlist/x"),
-        settings=_settings(tmp_path),
-        secrets=Secrets(),
-        output_dir=tmp_path / "out",
-        index_path=tmp_path / "i.csv",
-    )
-    assert "--no-skip-existing" not in inv.argv
-    where = inv.argv.index("--skip-mode-output-dir")
-    assert inv.argv[where + 1] == "tag"
-
-
-def test_render_invocation_points_skip_check_at_the_whole_library(tmp_path: Path) -> None:
-    """The output dir is not enough: sockseek's name-format puts a playlist's
-    downloads in a subfolder, and ingest empties it again every run."""
-    inv = render_invocation(
-        binary=Path("/bin/sldl"),
-        entry=WatchlistEntry(source="spotify://playlist/x"),
-        settings=_settings(tmp_path),
-        secrets=Secrets(),
-        output_dir=tmp_path / "out",
-        index_path=tmp_path / "i.csv",
-    )
-    where = inv.argv.index("--skip-music-dir")
-    assert inv.argv[where + 1] == str(tmp_path / "lib")  # the library, not the job folder
-    mode = inv.argv.index("--skip-mode-music-dir")
-    assert inv.argv[mode + 1] == "tag"  # its default is `name`, which our layout defeats
-
-
-def test_render_invocation_extra_args_can_override_skip_mode(tmp_path: Path) -> None:
-    # extra_args land last, so the user keeps the final word on our default.
-    settings = Settings.model_validate({
-        "library": {"path": str(tmp_path)},
-        "sync": {"extra_args": ["--skip-mode-output-dir", "name"]},
-    })
-    inv = render_invocation(
-        binary=Path("/bin/sldl"),
-        entry=WatchlistEntry(source="q"),
-        settings=settings,
-        secrets=Secrets(),
-        output_dir=tmp_path,
-        index_path=tmp_path / "i.csv",
-    )
-    assert inv.argv[-2:] == ["--skip-mode-output-dir", "name"]
-
-
-def test_render_invocation_extra_args_last(tmp_path: Path) -> None:
-    settings = Settings.model_validate(
-        {"library": {"path": str(tmp_path)}, "sync": {"extra_args": ["--fast-search", "--debug"]}}
-    )
-    inv = render_invocation(
-        binary=Path("/bin/sldl"),
-        entry=WatchlistEntry(source="q"),
-        settings=settings,
-        secrets=Secrets(),
-        output_dir=tmp_path,
-        index_path=tmp_path / "i.csv",
-    )
-    assert inv.argv[-2:] == ["--fast-search", "--debug"]
-
-
-def test_render_invocation_credentials_never_in_argv(tmp_path: Path) -> None:
-    secrets = Secrets(slsk_user="dj", slsk_pass="hunter2")
-    inv = render_invocation(
-        binary=Path("/bin/sldl"),
-        entry=WatchlistEntry(source="q"),
-        settings=_settings(tmp_path),
-        secrets=secrets,
-        output_dir=tmp_path,
-        index_path=tmp_path / "i.csv",
-    )
-    # Secrets must never appear in argv (they leak into shell history, §12).
-    assert "hunter2" not in inv.argv and "dj" not in inv.argv
-    # They ride in the throwaway --config file instead.
-    assert "--config" in inv.argv
-    assert inv.config_text is not None
-    assert "username = dj" in inv.config_text and "password = hunter2" in inv.config_text
-
-
-def test_render_invocation_spotify_creds_ride_in_config(tmp_path: Path) -> None:
-    secrets = Secrets(
-        slsk_user="dj",
-        slsk_pass="hunter2",
-        spotify_client_id="cid",
-        spotify_client_secret="csec",
-        spotify_refresh_token="rtok",
-    )
-    inv = render_invocation(
-        binary=Path("/bin/sockseek"),
-        entry=WatchlistEntry(source="https://open.spotify.com/playlist/p"),
-        settings=_settings(tmp_path),
-        secrets=secrets,
-        output_dir=tmp_path,
-        index_path=tmp_path / "i.csv",
-    )
-    for secret in ("cid", "csec", "rtok"):
-        assert secret not in inv.argv  # never argv
-    assert inv.config_text is not None
-    assert "spotify-id = cid" in inv.config_text
-    assert "spotify-secret = csec" in inv.config_text
-    assert "spotify-refresh = rtok" in inv.config_text
-
-
-def test_render_invocation_no_config_without_credentials(tmp_path: Path) -> None:
-    inv = render_invocation(
-        binary=Path("/bin/sldl"),
-        entry=WatchlistEntry(source="q"),
-        settings=_settings(tmp_path),
-        secrets=Secrets(),
-        output_dir=tmp_path,
-        index_path=tmp_path / "i.csv",
-    )
-    assert "--config" not in inv.argv
-    assert inv.config_text is None and inv.config_path is None
-
-
-def test_run_sync_writes_then_removes_0600_credential_config(tmp_path: Path) -> None:
-    db = Database.open(":memory:")
-    settings = _settings(tmp_path)
-    entries = [WatchlistEntry(source="spotify://p1")]
-    index_csv = "filepath,artist,title,state\na.flac,Bicep,Apricots,Downloaded\n"
-
-    seen: dict[str, object] = {}
-
-    def runner(argv: list[str], *, cwd=None) -> int:
-        # While sldl runs, the config file exists with 0600 perms and holds creds.
-        cfg = Path(argv[argv.index("--config") + 1])
-        seen["existed"] = cfg.exists()
-        seen["mode"] = cfg.stat().st_mode & 0o777
-        seen["had_secret"] = "hunter2" in cfg.read_text()
-        out = Path(argv[argv.index("--output-dir") + 1])
-        (out / "a.flac").write_bytes(b"X")
-        Path(argv[argv.index("--index-path") + 1]).write_text(index_csv, encoding="utf-8")
-        seen["cfg_path"] = cfg
-        return 0
-
-    run_sync(
+    rows = _wanted(
         db,
-        settings=settings,
-        entries=entries,
-        secrets=Secrets(slsk_user="dj", slsk_pass="hunter2"),
-        binary=tmp_path / "sldl",
-        output_dir=tmp_path / "out",
-        runner=runner,
+        track("Glue", artists=("Bicep", "Hammer"), album="Bicep", duration_ms=269_400),
+        track("No Length", duration_ms=None, album=None),
     )
+    path = tmp_path / "req.csv"
+    by_key = write_request_csv(path, rows)
+    with path.open(newline="") as fh:
+        written = list(csv.DictReader(fh))
+    assert written[0] == {"Artist": "Bicep", "Title": "Glue", "Album": "Bicep", "Length": "269"}
+    assert written[1] == {"Artist": "Artist", "Title": "No Length", "Album": "", "Length": ""}
+    assert len(by_key) == 2
 
-    assert seen["existed"] is True
-    assert seen["mode"] == 0o600
-    assert seen["had_secret"] is True
-    # Cleaned up afterwards — secrets don't linger on disk.
-    assert not Path(seen["cfg_path"]).exists()  # type: ignore[arg-type]
+
+def test_request_csv_quotes_awkward_names(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    rows = _wanted(db, track('Say "Hi", Then Go', artists=("A, B & C",)))
+    path = tmp_path / "req.csv"
+    write_request_csv(path, rows)
+    with path.open(newline="") as fh:
+        (row,) = list(csv.DictReader(fh))
+    assert row["Title"] == 'Say "Hi", Then Go' and row["Artist"] == "A, B & C"
 
 
-def test_render_invocation_per_source_override(tmp_path: Path) -> None:
-    entry = WatchlistEntry(source="q", overrides={"preferred_format": "mp3"})
+def test_request_csv_defers_an_indistinguishable_second_row(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    rows = _wanted(db, track("Glue", spotify_id="a"), track("GLUE!", spotify_id="b"))
+    assert len(write_request_csv(tmp_path / "req.csv", rows)) == 1
+
+
+def test_invocation_is_a_csv_of_songs_with_required_formats(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
     inv = render_invocation(
-        binary=Path("/bin/sldl"),
-        entry=entry,
-        settings=_settings(tmp_path),
-        secrets=Secrets(),
-        output_dir=tmp_path,
-        index_path=tmp_path / "i.csv",
+        binary=Path("/bin/sockseek"), request_csv=tmp_path / "req.csv", settings=settings,
+        secrets=Secrets(), output_dir=tmp_path / "out", index_path=tmp_path / "idx.csv",
     )
-    assert "mp3" in inv.argv and "flac" not in inv.argv
+    argv = inv.argv
+    assert argv[:2] == ["/bin/sockseek", str(tmp_path / "req.csv")]
+    assert argv[argv.index("--input-type") + 1] == "csv"
+    assert argv[argv.index("--format") + 1] == "flac,mp3"  # never WAV/AIFF/AAC
+    assert argv[argv.index("--pref-format") + 1] == "flac"
+    assert argv[argv.index("--length-tol") + 1] == "3"
+    assert not any("spotify" in a for a in argv)  # sockseek never talks to Spotify
+
+
+def test_credentials_ride_in_the_config_file_never_argv(tmp_path: Path) -> None:
+    secrets = Secrets(slsk_user="dj", slsk_pass="hunter2", spotify_client_secret="nope")
+    inv = render_invocation(
+        binary=Path("/bin/sockseek"), request_csv=tmp_path / "r.csv",
+        settings=_settings(tmp_path), secrets=secrets, output_dir=tmp_path,
+        index_path=tmp_path / "idx.csv",
+    )
+    assert "hunter2" not in " ".join(inv.argv)
+    assert inv.config_text == "username = dj\npassword = hunter2\n"  # no Spotify lines
+    assert inv.argv[inv.argv.index("--config") + 1] == str(inv.config_path)
+
+
+def test_no_config_file_without_credentials(tmp_path: Path) -> None:
+    inv = render_invocation(
+        binary=Path("/bin/sockseek"), request_csv=tmp_path / "r.csv",
+        settings=_settings(tmp_path), secrets=Secrets(), output_dir=tmp_path,
+        index_path=tmp_path / "idx.csv",
+    )
+    assert inv.config_path is None and "--config" not in inv.argv
+
+
+def test_extra_args_come_last(tmp_path: Path) -> None:
+    settings = Settings.model_validate(
+        {"library": {"path": str(tmp_path)}, "sync": {"extra_args": ["--length-tol", "10"]}}
+    )
+    inv = render_invocation(
+        binary=Path("/bin/sockseek"), request_csv=tmp_path / "r.csv", settings=settings,
+        secrets=Secrets(), output_dir=tmp_path, index_path=tmp_path / "idx.csv",
+    )
+    assert inv.argv[-2:] == ["--length-tol", "10"]
 
 
 # --------------------------------------------------------------------------- #
 # Index parsing
 # --------------------------------------------------------------------------- #
 
-_INDEX_CSV = """filepath,artist,album,title,state
-song_a.flac,Bicep,Isles,Apricots,Downloaded
-song_b.mp3,Four Tet,Sixteen Oceans,Baby,Downloaded
-,Unknown,,Missing,Failed
-song_c.flac,Jamie xx,In Waves,Treat Each Other Right,NotFound
-"""
 
-
-def test_parse_index_flags_success_and_failure() -> None:
-    entries = parse_index(_INDEX_CSV)
-    # The blank-filepath row is skipped entirely.
-    assert len(entries) == 3
-    by_path = {e.filepath: e for e in entries}
-    assert by_path["song_a.flac"].succeeded is True
-    assert by_path["song_a.flac"].artist == "Bicep"
-    assert by_path["song_c.flac"].succeeded is False
-
-
-def test_parse_index_tolerates_column_aliases() -> None:
-    csv_text = "path,track,status\nx.flac,Some Title,completed\n"
-    entries = parse_index(csv_text)
-    assert entries[0].filepath == "x.flac"
-    assert entries[0].title == "Some Title"
-    assert entries[0].succeeded is True
-
-
-# --------------------------------------------------------------------------- #
-# Full sync (sldl execution mocked)
-# --------------------------------------------------------------------------- #
-
-
-def _make_runner(downloads: dict[str, bytes], index_csv: str, returncode: int = 0):
-    """A fake sldl: drops files into output_dir and writes the index csv."""
-
-    def runner(argv: list[str], *, cwd=None) -> int:
-        output_dir = Path(argv[argv.index("--output-dir") + 1])
-        index_path = Path(argv[argv.index("--index-path") + 1])
-        for name, data in downloads.items():
-            (output_dir / name).write_bytes(data)
-        index_path.write_text(index_csv, encoding="utf-8")
-        return returncode
-
-    return runner
-
-
-def test_parse_index_v3_numeric_states_and_album_rows() -> None:
-    # Real v3.0.5 format: filepath,artist,album,title,length,tracktype,state,failurereason
-    csv_text = (
+def test_parse_index_reads_v3_rows() -> None:
+    text = (
         "filepath,artist,album,title,length,tracktype,state,failurereason\n"
-        "./library/Glue,Bicep,Glue,,-1,1,1,0\n"
-        "./library/A - B.flac,A,,B,201,0,1,0\n"
-        "./x.flac,X,,Y,100,0,2,1\n"
-        "./y.flac,X,,Z,100,0,3,0\n"
+        '"./a/Bicep - Glue.flac",Bicep,Bicep,Glue,269,0,1,0\n'
+        ",Bicep,,Atlas,-1,0,2,10\n"
+        ",Bicep,,Apricots,-1,0,4,9\n"
+        '"./b.flac",X,,Y,1,0,3,0\n'
     )
-    entries = parse_index(csv_text)
-    assert [e.succeeded for e in entries] == [True, True, False, True]  # 3 = AlreadyExists
-    assert [e.is_album for e in entries] == [True, False, False, False]
+    done, failed, stale, exists = parse_index(text)
+    assert done.succeeded and done.title == "Glue" and done.filepath.endswith("Glue.flac")
+    assert not failed.succeeded and failed.failure_reason == "no matching results"
+    assert not stale.succeeded and stale.failure_reason == "no search results"
+    assert exists.succeeded  # AlreadyExists counts as delivered
 
 
-def test_download_source_expands_album_folder(tmp_path: Path) -> None:
-    # An album row's filepath is a folder relative to the INDEX file's dir.
-    db = Database.open(":memory:")
-    settings = _settings(tmp_path)
-    out = tmp_path / "out"
+# --------------------------------------------------------------------------- #
+# The download run (FakeSockseek writes synthetic clips + an index)
+# --------------------------------------------------------------------------- #
 
-    def runner(argv: list[str], *, cwd=None) -> int:
-        output_dir = Path(argv[argv.index("--output-dir") + 1])
-        index_path = Path(argv[argv.index("--index-path") + 1])
-        album_dir = output_dir / "Glue"
-        album_dir.mkdir(parents=True, exist_ok=True)
-        (album_dir / "01 Glue.flac").write_bytes(b"ONE")
-        (album_dir / "cover.jpg").write_bytes(b"IMG")  # non-audio must be skipped
-        rel = "./" + str(album_dir.relative_to(index_path.parent))
-        index_path.write_text(
-            "filepath,artist,album,title,length,tracktype,state,failurereason\n"
-            f"{rel},Bicep,Glue,,-1,1,1,0\n",
-            encoding="utf-8",
-        )
-        return 0
 
-    from selecta.sync import download_source
-
-    result = download_source(
+def _download(tmp_path: Path, db: Database, runner: FakeSockseek, **kw: object):
+    return download_wanted(
         db,
-        entry=WatchlistEntry(source="Bicep - Glue"),
-        settings=settings,
-        secrets=Secrets(),
-        binary=tmp_path / "sockseek",
-        output_dir=out,
-        index_path=tmp_path / "_q.csv",  # index parent = tmp_path; out/ is beneath it
-        runner=runner,
-    )
-    assert result.added == 1 and result.failed_tracks == 0
-    tracks = db.tracks_by_status(TrackStatus.DOWNLOADED)
-    assert len(tracks) == 1
-    assert tracks[0].filepath.endswith("01 Glue.flac")
-    assert tracks[0].artist == "Bicep"
-
-
-def test_render_invocation_song_mode_for_plain_queries(tmp_path: Path) -> None:
-    settings = _settings(tmp_path)
-    plain = render_invocation(
-        binary=Path("/bin/sockseek"),
-        entry=WatchlistEntry(source="Bicep - Glue"),
-        settings=settings,
-        secrets=Secrets(),
-        output_dir=tmp_path,
-        index_path=tmp_path / "i.csv",
-    )
-    assert "--song" in plain.argv  # v3 defaults bare strings to album mode
-    playlist = render_invocation(
-        binary=Path("/bin/sockseek"),
-        entry=WatchlistEntry(source="https://open.spotify.com/playlist/x"),
-        settings=settings,
-        secrets=Secrets(),
-        output_dir=tmp_path,
-        index_path=tmp_path / "i.csv",
-    )
-    assert "--song" not in playlist.argv
-
-
-def test_run_sync_ingests_downloads(tmp_path: Path) -> None:
-    db = Database.open(":memory:")
-    settings = _settings(tmp_path)
-    entries = [WatchlistEntry(source="spotify://p1", name="P1")]
-    index_csv = "filepath,artist,title,state\na.flac,Bicep,Apricots,Downloaded\n"
-    runner = _make_runner({"a.flac": b"FLACDATA"}, index_csv)
-
-    summary = run_sync(
-        db,
-        settings=settings,
-        entries=entries,
-        secrets=Secrets(),
-        binary=tmp_path / "sldl",
-        output_dir=tmp_path / "out",
-        runner=runner,
-    )
-
-    assert summary.added == 1 and summary.failed == 0
-    tracks = db.tracks_by_status(TrackStatus.DOWNLOADED)
-    assert len(tracks) == 1
-    assert tracks[0].artist == "Bicep" and tracks[0].format == "flac"
-    # Sync run recorded.
-    last = db.last_sync_run()
-    assert last is not None and last.added == 1
-
-
-def test_run_sync_skips_poll_only_feeds(tmp_path: Path) -> None:
-    # A local .txt list must never be handed to sockseek as a search string.
-    db = Database.open(":memory:")
-    lst = tmp_path / "set.txt"
-    lst.write_text("Bicep - Glue\n", encoding="utf-8")
-    calls: list[list[str]] = []
-
-    def runner(argv: list[str], *, cwd=None) -> int:
-        calls.append(argv)
-        return 0
-
-    summary = run_sync(
-        db,
+        db.tracks_by_status(TrackStatus.WANTED),
         settings=_settings(tmp_path),
-        entries=[WatchlistEntry(source=str(lst), name=None)],
-        secrets=Secrets(),
-        binary=tmp_path / "sldl",
-        output_dir=tmp_path / "out",
+        secrets=kw.get("secrets", Secrets(slsk_user="dj", slsk_pass="pw")),  # type: ignore[arg-type]
+        binary=Path("/bin/sockseek"),
+        staging_dir=tmp_path / "lib" / ".incoming",
+        work_dir=tmp_path / "data",
         runner=runner,
     )
-    assert calls == []
-    assert summary.added == 0 and summary.failed == 0
 
 
-def test_run_sync_is_idempotent_on_rerun(tmp_path: Path) -> None:
+def test_one_run_downloads_every_wanted_track_and_notes_misses(tmp_path: Path) -> None:
     db = Database.open(":memory:")
-    settings = _settings(tmp_path)
-    entries = [WatchlistEntry(source="spotify://p1")]
-    index_csv = "filepath,artist,title,state\na.flac,Bicep,Apricots,Downloaded\n"
-    runner = _make_runner({"a.flac": b"SAME-BYTES"}, index_csv)
-    common = dict(
-        settings=settings,
-        entries=entries,
-        secrets=Secrets(),
-        binary=tmp_path / "sldl",
-        output_dir=tmp_path / "out",
-        runner=runner,
-    )
+    _wanted(db, track("Glue"), track("Atlas"), track("Ghost"))
+    runner = FakeSockseek(missing={"Ghost"})
 
-    run_sync(db, **common)
-    run_sync(db, **common)  # identical content -> same hash -> no duplicate row
-    assert db.conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
+    summary = _download(tmp_path, db, runner)
+
+    assert len(runner.calls) == 1  # one sockseek run, one Soulseek login
+    assert (summary.downloaded, summary.missed) == (2, 1)
+    by_title = {t.title: t for t in db.all_tracks()}
+    assert by_title["Glue"].status == TrackStatus.DOWNLOADED
+    assert Path(by_title["Glue"].filepath or "").is_file()
+    assert by_title["Ghost"].status == TrackStatus.WANTED
+    assert (by_title["Ghost"].attempts, by_title["Ghost"].note) == (1, "no matching results")
 
 
-def test_run_sync_counts_failures(tmp_path: Path) -> None:
+def test_the_credential_file_exists_only_during_the_run(tmp_path: Path) -> None:
     db = Database.open(":memory:")
-    settings = _settings(tmp_path)
-    entries = [WatchlistEntry(source="q")]
-    index_csv = (
-        "filepath,artist,title,state\n"
-        "ok.flac,A,Good,Downloaded\n"
-        "bad.flac,B,Bad,NotFound\n"
-    )
-    runner = _make_runner({"ok.flac": b"OK"}, index_csv)  # bad.flac never written
-    summary = run_sync(
-        db,
-        settings=settings,
-        entries=entries,
-        secrets=Secrets(),
-        binary=tmp_path / "sldl",
-        output_dir=tmp_path / "out",
-        runner=runner,
-    )
-    assert summary.added == 1
-    assert summary.failed == 1
+    _wanted(db, track("Glue"))
+    runner = FakeSockseek()
+    _download(tmp_path, db, runner)
+    assert runner.config_seen == ["username = dj\npassword = pw\n"]
+    assert not list((tmp_path / "data").glob("*.conf"))
 
 
-def test_run_sync_nonzero_exit_counts_source_once(tmp_path: Path) -> None:
+def test_the_config_file_is_private(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import selecta.sync as sync
+
+    modes: list[int] = []
+    real = sync._write_credential_config
+
+    def spy(invocation: sync.Invocation) -> None:
+        real(invocation)
+        assert invocation.config_path is not None
+        modes.append(stat.S_IMODE(invocation.config_path.stat().st_mode))
+
+    monkeypatch.setattr(sync, "_write_credential_config", spy)
     db = Database.open(":memory:")
-    settings = _settings(tmp_path)
-    entries = [WatchlistEntry(source="spotify://p1")]
-    # sldl crashes (rc=2) after downloading one track; the partial index parses.
-    index_csv = "filepath,artist,title,state\nok.flac,A,Good,Downloaded\n"
-    runner = _make_runner({"ok.flac": b"OK"}, index_csv, returncode=2)
-    summary = run_sync(
-        db,
-        settings=settings,
-        entries=entries,
-        secrets=Secrets(),
-        binary=tmp_path / "sldl",
-        output_dir=tmp_path / "out",
-        runner=runner,
-    )
-    assert summary.added == 1  # partial result still ingested
-    assert summary.sources_failed == 1
-    assert summary.failed == 1  # the crash counts once, not per track
-    assert summary.per_source[0].process_failed is True
+    _wanted(db, track("Glue"))
+    _download(tmp_path, db, FakeSockseek())
+    assert modes == [0o600]
 
 
-def test_run_sync_records_membership(tmp_path: Path) -> None:
+def test_an_empty_file_is_a_miss_and_is_removed(tmp_path: Path) -> None:
     db = Database.open(":memory:")
-    settings = _settings(tmp_path)
-    entries = [WatchlistEntry(source="spotify://p1", name="Crate")]
-    index_csv = "filepath,artist,title,state\na.flac,Bicep,Apricots,Downloaded\n"
-    runner = _make_runner({"a.flac": b"X"}, index_csv)
-    run_sync(
-        db,
-        settings=settings,
-        entries=entries,
-        secrets=Secrets(),
-        binary=tmp_path / "sldl",
-        output_dir=tmp_path / "out",
-        runner=runner,
+    _wanted(db, track("Glue"))
+    summary = _download(tmp_path, db, FakeSockseek(empty={"Glue"}))
+    (row,) = db.all_tracks()
+    assert summary.missed == 1 and row.status == TrackStatus.WANTED and row.note == "empty file"
+    assert not list((tmp_path / "lib").rglob("*.flac"))
+
+
+def test_byte_identical_deliveries_keep_one_track(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    pid = db.upsert_playlist("spotify:playlist:p")
+    for t in (track("Glue"), track("Glue Again")):
+        db.add_membership(pid, db.add_wanted(t))
+    summary = _download(tmp_path, db, FakeSockseek(same_bytes=True))
+    assert (summary.downloaded, summary.duplicates) == (1, 1)
+    (kept,) = db.all_tracks()
+    assert [t.id for t in db.tracks_in_playlist(pid)] == [kept.id]
+    assert len(list((tmp_path / "lib").rglob("*.flac"))) == 1
+
+
+def test_a_crashed_run_leaves_unanswered_rows_wanted(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    _wanted(db, track("Glue"))
+
+    def crash(argv: list[str], *, cwd: Path | None = None) -> int:
+        return 3  # died before writing an index
+
+    summary = download_wanted(
+        db, db.tracks_by_status(TrackStatus.WANTED), settings=_settings(tmp_path),
+        secrets=Secrets(), binary=Path("/bin/sockseek"), staging_dir=tmp_path / "in",
+        work_dir=tmp_path / "data", runner=crash,
     )
-    playlist_id = db.upsert_playlist("spotify://p1")
-    assert len(db.tracks_in_playlist(playlist_id)) == 1
+    (row,) = db.all_tracks()
+    assert summary.process_rc == 3 and summary.missed == 1
+    assert row.status == TrackStatus.WANTED and row.note == "sockseek exited 3"
+
+
+def test_each_run_starts_from_a_fresh_index(tmp_path: Path) -> None:
+    db = Database.open(":memory:")
+    _wanted(db, track("Glue"))
+    _download(tmp_path, db, FakeSockseek(missing={"Glue"}))
+    runner = FakeSockseek()
+    _download(tmp_path, db, runner)  # the miss is retried, not remembered by sockseek
+    assert [r["Title"] for r in runner.requests[0]] == ["Glue"]
+    assert db.all_tracks()[0].status == TrackStatus.DOWNLOADED
+
+
+def test_nothing_wanted_means_no_run(tmp_path: Path) -> None:
+    runner = FakeSockseek()
+    assert _download(tmp_path, Database.open(":memory:"), runner).downloaded == 0
+    assert runner.calls == []
 
 
 # --------------------------------------------------------------------------- #
-# Index files follow the source, not its position in the watchlist
+# The 320 kbps floor (FLAC, or MP3 at 320 — nothing less)
 # --------------------------------------------------------------------------- #
 
 
-def test_index_filename_is_stable_and_distinct() -> None:
-    a = "https://open.spotify.com/playlist/aaa"
-    b = "https://open.spotify.com/playlist/bbb"
-    assert index_filename(a) == index_filename(a)  # stable across runs
-    assert index_filename(a) != index_filename(b)
-    assert index_filename(a).endswith(".csv")
+def test_the_bitrate_floor_is_passed_as_a_requirement(tmp_path: Path) -> None:
+    inv = render_invocation(
+        binary=Path("/bin/sockseek"), request_csv=tmp_path / "r.csv",
+        settings=_settings(tmp_path), secrets=Secrets(), output_dir=tmp_path,
+        index_path=tmp_path / "idx.csv",
+    )
+    assert inv.argv[inv.argv.index("--min-bitrate") + 1] == "320"
+    assert inv.argv[inv.argv.index("--format") + 1] == "flac,mp3"  # no AAC, no WAV
 
 
-def test_reordering_the_watchlist_does_not_reuse_another_sources_index(
-    tmp_path: Path,
+@pytest.mark.parametrize(("kbps", "kept"), [(320, True), (256, False), (None, False)])
+def test_a_delivered_mp3_under_320_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kbps: int | None, kept: bool
 ) -> None:
-    """The bug this guards: positional names (_index_0.csv) get reassigned.
+    # sockseek admits files whose bitrate the peer never advertised; the file
+    # itself is measured before it can enter the library.
+    import selecta.sync as sync
 
-    With a positional name, swapping two watchlist entries hands playlist B the
-    index sockseek wrote for playlist A, and A's still-present downloads get
-    recorded as members of B.
-    """
-    first = WatchlistEntry(source="https://open.spotify.com/playlist/aaa")
-    second = WatchlistEntry(source="https://open.spotify.com/playlist/bbb")
-
-    seen: list[Path] = []
-
-    def spy_runner(argv: list[str], *, cwd: Path | None = None) -> int:
-        seen.append(Path(argv[argv.index("--index-path") + 1]))
-        return 0
-
+    monkeypatch.setattr(sync, "bitrate_kbps", lambda _path: kbps)
     db = Database.open(":memory:")
-    settings = Settings.model_validate({"library": {"path": str(tmp_path / "lib")}})
-    common = dict(
-        settings=settings, secrets=Secrets(), binary=tmp_path / "sockseek",
-        output_dir=tmp_path / "dl", work_dir=tmp_path / "work", runner=spy_runner,
-    )
-    run_sync(db, entries=[first, second], **common)  # type: ignore[arg-type]
-    run_sync(db, entries=[second, first], **common)  # type: ignore[arg-type]
-
-    # Each source kept its own index file across the reorder.
-    assert seen[0] == seen[3], "first source must keep its index after reordering"
-    assert seen[1] == seen[2], "second source must keep its index after reordering"
-    assert seen[0] != seen[1]
+    _wanted(db, track("Glue"))
+    summary = _download(tmp_path, db, FakeSockseek(suffix=".mp3"))
+    (row,) = db.all_tracks()
+    if kept:
+        assert summary.downloaded == 1 and row.status == TrackStatus.DOWNLOADED
+    else:
+        assert summary.missed == 1 and row.status == TrackStatus.WANTED
+        assert row.note is not None and "need 320" in row.note
+        assert not list((tmp_path / "lib").rglob("*.mp3"))

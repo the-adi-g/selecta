@@ -40,7 +40,7 @@
 
 <section>
   <div class="row">
-    <input id="src" placeholder="Spotify playlist URL, or a local .txt list to watch">
+    <input id="src" placeholder="Spotify playlist URL to watch">
     <button onclick="addSource()">watch</button>
   </div>
   <div class="row">
@@ -54,7 +54,7 @@
 
 <script>
 const TOKEN = new URLSearchParams(location.search).get("token") || "";
-const STEPS = ["run", "sync", "scan", "dedup"];
+const STEPS = ["run", "sync", "ingest", "dedup"];
 
 const api = (path, opts = {}) => fetch(path, {
   ...opts,
@@ -120,12 +120,13 @@ async function refresh() {
   const res = await api("/api/status");
   if (!res.ok) return;
   const s = await res.json();
-  const queued = Object.values(s.queue).reduce((a, b) => a + b, 0);
   document.getElementById("status").innerHTML =
     Object.entries(s.tracks).map(([k, v]) => `<tr><td>${k}</td><td class="n">${v}</td></tr>`).join("")
-    + `<tr><td>queue</td><td class="n">${queued}</td></tr>`
+    + (s.missed
+        ? `<tr><td class="muted">not found yet</td><td class="n muted">${s.missed}</td></tr>`
+        : "")
     + (s.stale_memberships
-        ? `<tr><td class="muted">stale memberships</td><td class="n muted">${s.stale_memberships}</td></tr>`
+        ? `<tr><td class="muted">dropped by playlists</td><td class="n muted">${s.stale_memberships}</td></tr>`
         : "")
     + `<tr><td class="muted">last sync</td><td class="n muted">${s.last_sync || "never"}</td></tr>`;
 

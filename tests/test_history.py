@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 import pytest
 from typer.testing import CliRunner
 
+from conftest import track
 from selecta.cli import app
 from selecta.db import Database, EventKind
 from selecta.history import describe_track, group_events, parse_since
@@ -70,8 +71,10 @@ def _flags(tmp_path):
 def test_history_cli_reports_groups(tmp_path) -> None:
     flags = _flags(tmp_path)
     with Database.open(tmp_path / "data" / "pipeline.db") as db:
-        tid = db.upsert_track(content_hash="h", filepath="/a.flac", title="Glue", artist="Bicep")
-        pid = db.upsert_playlist("manual:Wedding", "Wedding")
+        tid = db.add_wanted(track("Glue", artists=("Bicep",)))
+        db.record_download(tid, filepath="/a.flac", content_hash="h", format="flac")
+        db.mark_ready(tid, filepath="/a.flac", content_hash="h")
+        pid = db.upsert_playlist("spotify:playlist:w", "Wedding")
         db.add_membership(pid, tid)
         db.record_event(EventKind.TRACK_FORGOTTEN, title="Gone", artist="X", detail="/x.mp3")
         db.conn.commit()

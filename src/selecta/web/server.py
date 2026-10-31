@@ -16,17 +16,21 @@ import json
 import queue as _queue
 import secrets
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlparse
 
 from selecta import APP_NAME
-from selecta.config import AppPaths, load_watchlist
-from selecta.db import Database, QueueStatus
+from selecta.config import AppPaths, load_secrets, load_watchlist
+from selecta.db import Database, TrackStatus
 from selecta.web.runner import JobRunner
+
+if TYPE_CHECKING:
+    from selecta.config import Secrets
+    from selecta.spotify import SpotifyAPI
 
 __all__ = ["WebApp", "build_status", "make_server", "new_token"]
 
@@ -62,11 +66,7 @@ def build_status(db: Database) -> dict[str, Any]:
     last = db.last_sync_run()
     return {
         "tracks": db.status_counts(),
-        "queue": db.queue_status_counts(),
-        "failed_queue": [
-            {"id": q.id, "raw_input": q.raw_input}
-            for q in db.queue_by_status(QueueStatus.FAILED)
-        ],
+        "missed": len(db.missed_tracks()),
         "stale_memberships": len(db.stale_memberships()),
         "last_sync": None if last is None else last.started_at,
     }
@@ -110,11 +110,18 @@ def sse_frames(app: WebApp, stop: threading.Event) -> Iterator[bytes]:
         runner.logs.unsubscribe(sub)
 
 
+def _default_spotify(secrets: Secrets) -> SpotifyAPI:
+    from selecta.spotify import connect
+
+    return connect(secrets)
+
+
 @dataclass
 class WebApp:
     paths: AppPaths
     token: str
     runner: JobRunner | None = None
+    spotify: Callable[[Secrets], SpotifyAPI] = _default_spotify
 
     # -- security --------------------------------------------------------- #
 
@@ -175,23 +182,20 @@ class WebApp:
             return 200, dict(_SSE), _STREAM
         if route == "/api/queue":
             with Database.open(self.paths.db_path) as db:
-                return _json(
-                    200,
-                    {
-                        "pending": [
-                            {"id": q.id, "raw_input": q.raw_input}
-                            for q in db.queue_by_status(QueueStatus.PENDING)
-                        ]
-                    },
-                )
+                wanted = db.tracks_by_status(TrackStatus.WANTED)
+            return _json(
+                200,
+                {"wanted": [{"id": t.id, "track": t.label, "note": t.note} for t in wanted]},
+            )
         return None
 
     def _handle_write(self, method: str, route: str, body: bytes) -> Response:
         # Imported here rather than at module scope: these pull in the pipeline,
         # and a read-only request should not pay for it.
+        from selecta.catalog import enqueue as enqueue_track
         from selecta.locking import AlreadyRunning
-        from selecta.queue import enqueue as enqueue_request
         from selecta.sources import SourceError, add_source, unwatch_source
+        from selecta.spotify import SpotifyError
 
         try:
             payload = json.loads(body) if body else {}
@@ -234,9 +238,13 @@ class WebApp:
             raw = str(payload.get("source", "")).strip()
             if not raw:
                 return _json(400, {"error": "source is required"})
-            with Database.open(self.paths.db_path) as db:
-                queued = enqueue_request(db, raw)
-            return _json(201, {"outcome": queued.outcome})
+            try:
+                api = self.spotify(load_secrets(self.paths.env_file))
+                with Database.open(self.paths.db_path) as db:
+                    queued = enqueue_track(db, raw, api)
+            except SpotifyError as exc:
+                return _json(400, {"error": str(exc)})
+            return _json(201, {"outcome": queued.outcome, "track": queued.track.label})
 
         return _json(404, {"error": f"no such endpoint: {route}"})
 

@@ -1096,6 +1096,7 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "pyyaml" },
     { name = "rich" },
+    { name = "spotipy" },
     { name = "typer" },
 ]
 
@@ -1109,9 +1110,6 @@ dev = [
     { name = "ruff" },
     { name = "soundfile" },
     { name = "types-pyyaml" },
-]
-spotify = [
-    { name = "spotipy" },
 ]
 
 [package.metadata]
@@ -1127,11 +1125,11 @@ requires-dist = [
     { name = "rich", specifier = ">=13.7" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.5" },
     { name = "soundfile", marker = "extra == 'dev'", specifier = ">=0.12" },
-    { name = "spotipy", marker = "extra == 'spotify'", specifier = ">=2.23" },
+    { name = "spotipy", specifier = ">=2.23" },
     { name = "typer", specifier = ">=0.12" },
     { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0" },
 ]
-provides-extras = ["spotify", "dev"]
+provides-extras = ["dev"]
 
 [[package]]
 name = "shellingham"

@@ -3,22 +3,23 @@
 # Secrets do NOT go here — they live in .env (see .env.example).
 
 library:
-  # Root of your canonical, deduplicated library. REQUIRED.
+  # Where downloaded tracks are filed. REQUIRED. selecta only ever touches the
+  # files it downloaded here; anything else in the folder is left alone.
   path: /data/library
-  # Filename/layout template. Tokens: {artist} {title} {album}.
+  # Filename/layout template, filled from Spotify metadata.
+  # Tokens: {artist} {title} {album}; a "/" makes subfolders.
   name_format: "{artist} - {title}"
-  # .wav has no tag container; transcode to FLAC on ingest so tags can be written.
-  # .wav has no tag container, and the .aiff DJ tools emit often carries a
-  # malformed one; both are re-encoded to FLAC (lossless) so tags can be written.
-  transcode_to_flac: true
 
 sync:
-  # Preferred download format and acceptable fallbacks (prefer-lossless dedup uses these).
+  # flac | mp3. Only FLAC and MP3 are ever accepted.
   preferred_format: flac
+  # Floor for MP3s, checked again on the downloaded file. 320 is the minimum.
   min_bitrate_kbps: 320
-  # Pin/override the sldl release tag. null => use the build-time pinned default.
+  # Seconds a file may differ from Spotify's track length (-1 disables).
+  length_tolerance_s: 3
+  # Pin/override the sockseek release tag. null => use the pinned default.
   sldl_release: null
-  # Raw passthrough flags appended verbatim to the sldl invocation (highest precedence).
+  # Raw passthrough flags appended verbatim to the sockseek invocation (highest precedence).
   extra_args: []
 
 schedule:

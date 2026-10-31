@@ -12,7 +12,6 @@ from typing import Any, Literal
 
 import yaml
 from pydantic import (
-    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -31,6 +30,8 @@ __all__ = [
     "Secrets",
     "Settings",
     "SyncSettings",
+    "ACCEPTED_FORMATS",
+    "MIN_BITRATE_KBPS",
     "Watchlist",
     "WatchlistEntry",
     "load_secrets",
@@ -58,7 +59,12 @@ class ConfigError(ValueError):
 
 # --- Settings sub-models (the user-editable, non-secret config graph) ---
 
-AudioFormat = Literal["flac", "mp3", "m4a", "ogg", "wav", "any"]
+# What sockseek may deliver: FLAC, or MP3 at no less than MIN_BITRATE_KBPS.
+# Both hold tags, so Spotify metadata can be written into every file. WAV/AIFF
+# (no reliable tags) and AAC (routinely 256 kbps) are refused at the source.
+AudioFormat = Literal["flac", "mp3"]
+ACCEPTED_FORMATS: tuple[str, ...] = ("flac", "mp3")
+MIN_BITRATE_KBPS = 320
 ScheduleMode = Literal["manual", "timer"]
 
 
@@ -84,32 +90,22 @@ class LibrarySettings(_Strict):
         "{artist} - {title}",
         description="Filename/layout template; supports {artist} {title} {album}.",
     )
-    transcode_to_flac: bool = Field(
-        True,
-        # Read under its old name too: `extra="forbid"` would otherwise reject
-        # every settings.yaml written before AIFF joined WAV here.
-        validation_alias=AliasChoices("transcode_to_flac", "transcode_wav_to_flac"),
-        description=(
-            "Transcode tag-hostile lossless formats (.wav, .aiff) to FLAC on ingest, "
-            "so analysis can be written back into the file."
-        ),
-    )
-    inbox_path: Path | None = Field(
-        None,
-        description="Watched folder swept by 'run': drop audio files here to import them.",
-    )
-
-    @field_validator("inbox_path", mode="before")
-    @classmethod
-    def _strip_inbox_whitespace(cls, value: object) -> object:
-        return value.strip() if isinstance(value, str) else value
 
 
 class SyncSettings(_Strict):
-    """Soulseek-download (sldl) preferences."""
+    """Soulseek-download (sockseek) preferences."""
 
     preferred_format: AudioFormat = "flac"
-    min_bitrate_kbps: int = Field(320, ge=0)
+    min_bitrate_kbps: int = Field(
+        MIN_BITRATE_KBPS,
+        ge=MIN_BITRATE_KBPS,
+        description="Floor for lossy (MP3) files. Never below 320; raise it if you like.",
+    )
+    length_tolerance_s: int = Field(
+        3,
+        ge=-1,
+        description="Max seconds a file may differ from Spotify's length; -1 disables.",
+    )
     sldl_release: str | None = Field(
         None,
         description="Override the pinned sldl release tag; None uses the build-time default.",
@@ -139,14 +135,10 @@ class Settings(_Strict):
 
 
 class WatchlistEntry(_Strict):
-    """One Spotify playlist URL or loose search query to keep filling."""
+    """One Spotify playlist to keep downloaded."""
 
-    source: str = Field(..., description="Spotify playlist URL or a loose 'artist - title' query.")
+    source: str = Field(..., description="Spotify playlist URL or URI.")
     name: str | None = None
-    overrides: dict[str, Any] = Field(
-        default_factory=dict,
-        description="Per-source overrides (e.g. preferred_format) merged over sync settings.",
-    )
 
 
 class Watchlist(_Strict):
@@ -163,7 +155,7 @@ class Secrets(BaseSettings):
 
     Variable names follow external conventions (``SLSK_USER`` etc.) and are
     intentionally *not* namespaced under :data:`~selecta.APP_NAME` — they match
-    what sldl and Spotify tooling already expect.
+    what Soulseek and Spotify tooling already expect.
     """
 
     model_config = SettingsConfigDict(extra="ignore", case_sensitive=False)
@@ -172,8 +164,8 @@ class Secrets(BaseSettings):
     slsk_pass: str | None = None
     spotify_client_id: str | None = None
     spotify_client_secret: str | None = None
-    # One-time browser OAuth via sockseek prints this; it makes playlist reads
-    # non-interactive afterwards (Spotify requires user auth for playlists now).
+    # Minted once by `spotify-auth`; it makes playlist reads non-interactive
+    # afterwards (Spotify requires user auth for playlist reads now).
     spotify_refresh_token: str | None = None
 
 

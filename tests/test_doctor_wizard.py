@@ -6,7 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from selecta.config import AppPaths, Settings, load_secrets, load_settings, resolve_paths
+from selecta.config import (
+    AppPaths,
+    Secrets,
+    Settings,
+    load_secrets,
+    load_settings,
+    resolve_paths,
+)
 from selecta.doctor import all_required_ok, run_checks
 from selecta.wizard import WizardIO, run_wizard
 
@@ -25,56 +32,28 @@ def _settings(tmp_path: Path) -> Settings:
 
 
 def test_doctor_all_present(tmp_path: Path) -> None:
-    results = run_checks(
-        _paths(tmp_path),
-        _settings(tmp_path),
-        which=lambda name: f"/usr/bin/{name}",
-        has_module=lambda name: True,
-        env={"SLSK_USER": "dj", "SLSK_PASS": "x"},
-        python_version=(3, 12),
+    secrets = Secrets(
+        slsk_user="dj", slsk_pass="x", spotify_client_id="id",
+        spotify_client_secret="s", spotify_refresh_token="rt",
     )
+    results = run_checks(_paths(tmp_path), _settings(tmp_path), secrets=secrets,
+                         python_version=(3, 12))
     assert all_required_ok(results)
-    names = {r.name: r for r in results}
-    assert names["ffmpeg"].ok
+    assert {r.name for r in results if not r.ok} == {"sockseek binary"}  # not fetched here
 
 
-def test_doctor_missing_required_ffmpeg_fails(tmp_path: Path) -> None:
-    results = run_checks(
-        _paths(tmp_path),
-        _settings(tmp_path),
-        which=lambda name: None,  # nothing on PATH
-        has_module=lambda name: False,
-        env={},
-        python_version=(3, 12),
-    )
-    assert not all_required_ok(results)
-    ffmpeg = next(r for r in results if r.name == "ffmpeg")
-    assert ffmpeg.required and not ffmpeg.ok and "ffmpeg" in ffmpeg.fix
-
-
-def test_doctor_missing_optional_does_not_fail(tmp_path: Path) -> None:
-    # sockseek + Soulseek creds missing, but ffmpeg present and dirs writable.
-    results = run_checks(
-        _paths(tmp_path),
-        _settings(tmp_path),
-        which=lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None,
-        has_module=lambda name: False,
-        env={},
-        python_version=(3, 12),
-    )
-    assert all_required_ok(results)  # optionals don't block
-    creds = next(r for r in results if r.name == "soulseek creds")
-    assert not creds.ok and not creds.required
+def test_missing_credentials_are_reported_but_not_blocking(tmp_path: Path) -> None:
+    results = run_checks(_paths(tmp_path), _settings(tmp_path), secrets=Secrets(),
+                         python_version=(3, 12))
+    assert all_required_ok(results)
+    by_name = {r.name: r for r in results}
+    for name in ("soulseek creds", "spotify app", "spotify login"):
+        assert not by_name[name].ok and not by_name[name].required
+    assert "spotify-auth" in by_name["spotify login"].fix
 
 
 def test_doctor_old_python_flagged(tmp_path: Path) -> None:
-    results = run_checks(
-        _paths(tmp_path),
-        which=lambda name: f"/usr/bin/{name}",
-        has_module=lambda name: True,
-        env={},
-        python_version=(3, 10),
-    )
+    results = run_checks(_paths(tmp_path), secrets=Secrets(), python_version=(3, 10))
     py = next(r for r in results if r.name.startswith("python"))
     assert not py.ok and py.required
 
@@ -117,7 +96,7 @@ def test_wizard_writes_all_three_files(tmp_path: Path) -> None:
             "name_format": "{artist} - {title}",
         },
         secrets={"Soulseek password": "hunter2"},
-        confirms={"Transcode": True, "Spotify": False},
+        confirms={},
     )
     settings = run_wizard(paths, io)
 
@@ -130,9 +109,9 @@ def test_wizard_writes_all_three_files(tmp_path: Path) -> None:
     assert loaded.library.path == Path(tmp_path / "music")
     assert settings.sync.preferred_format == "flac"
 
-    # The generated file is self-documenting and points at extra sldl config.
+    # The generated file is self-documenting and points at extra sockseek config.
     text = paths.settings_file.read_text()
-    assert "Extra sldl configuration goes here" in text
+    assert "Extra sockseek configuration goes here" in text
     assert "extra_args" in text
 
 
@@ -141,7 +120,7 @@ def test_wizard_secrets_go_only_to_env_and_are_private(tmp_path: Path) -> None:
     io = _scripted_io(
         answers={"Soulseek username": "dj", "Library path": str(tmp_path / "m")},
         secrets={"Soulseek password": "hunter2"},
-        confirms={"Spotify": False},
+        confirms={},
     )
     run_wizard(paths, io)
 
@@ -159,7 +138,7 @@ def test_wizard_skips_spotify_when_declined(tmp_path: Path) -> None:
     io = _scripted_io(
         answers={"Library path": str(tmp_path / "m"), "Soulseek username": ""},
         secrets={},
-        confirms={"Spotify": False},
+        confirms={},
     )
     run_wizard(paths, io)
     secrets = load_secrets(paths.env_file)
@@ -180,7 +159,7 @@ def test_wizard_env_merge_preserves_unmanaged_keys(tmp_path: Path) -> None:
     io = _scripted_io(
         answers={"Library path": str(tmp_path / "m"), "Soulseek username": "newuser"},
         secrets={"Soulseek password": "newpass"},
-        confirms={"Spotify": False},
+        confirms={},
     )
     run_wizard(paths, io)
     text = paths.env_file.read_text()

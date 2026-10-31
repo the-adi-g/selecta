@@ -29,11 +29,10 @@ dependencies = [
   "pyyaml>=6.0",
   "mutagen>=1.47",
   "rich>=13.7",
+  "spotipy>=2.23",
 ]
 
 [project.optional-dependencies]
-# Richer Spotify playlist diffing; the default path lets sldl read Spotify directly.
-spotify = ["spotipy>=2.23"]
 dev = [
   "pytest>=8.0",
   "pytest-mock>=3.12",
@@ -76,5 +75,5 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-  "native: tests requiring native tools (ffmpeg)",
+  "native: tests requiring native tools not installed by pip",
 ]

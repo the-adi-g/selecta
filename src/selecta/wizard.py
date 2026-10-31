@@ -60,7 +60,7 @@ def run_wizard(paths: AppPaths, io: WizardIO) -> Settings:
     paths.config_dir.mkdir(parents=True, exist_ok=True)
 
     io.say(
-        f"Welcome to {APP_NAME} — it turns Spotify playlists (or loose track names) into\n"
+        f"Welcome to {APP_NAME} — it keeps Spotify playlists downloaded as\n"
         "downloaded, deduplicated, tagged files in one library folder.\n"
         "This wizard sets up three files; you can edit them any time.\n"
     )
@@ -68,9 +68,6 @@ def run_wizard(paths: AppPaths, io: WizardIO) -> Settings:
     io.say("1/3  Library — where your organized music collection will live.")
     library_path = io.ask("Library path", str(paths.data_dir / "library"))
     name_format = io.ask("Filename layout (tokens: {artist} {title} {album})", "{artist} - {title}")
-    transcode = io.confirm(
-        "Transcode WAV/AIFF → FLAC on import? (neither holds tags reliably)", True
-    )
 
     io.say("\n2/3  Downloads — what to prefer from Soulseek.")
     preferred_format = _ask_choice(
@@ -85,7 +82,6 @@ def run_wizard(paths: AppPaths, io: WizardIO) -> Settings:
             "library": {
                 "path": library_path,
                 "name_format": name_format,
-                "transcode_to_flac": transcode,
             },
             "sync": {"preferred_format": preferred_format},
             "schedule": {"mode": schedule_mode},
@@ -100,11 +96,13 @@ def run_wizard(paths: AppPaths, io: WizardIO) -> Settings:
     )
     slsk_user = io.ask("Soulseek username (leave blank to add later)", "")
     slsk_pass = io.ask_secret("Soulseek password") if slsk_user else ""
-    spotify_id = spotify_secret = ""
-    if io.confirm("Set up Spotify playlist reading now? (optional)", False):
-        io.say("     Create an app at https://developer.spotify.com/dashboard for these.")
-        spotify_id = io.ask("Spotify client ID", "")
-        spotify_secret = io.ask_secret("Spotify client secret")
+    io.say(
+        "     Spotify reads your playlists: create an app at\n"
+        "     https://developer.spotify.com/dashboard (redirect URI\n"
+        "     http://127.0.0.1:48721/callback), then run `spotify-auth` once."
+    )
+    spotify_id = io.ask("Spotify client ID (leave blank to add later)", "")
+    spotify_secret = io.ask_secret("Spotify client secret") if spotify_id else ""
     write_env(
         paths.env_file,
         {
@@ -140,15 +138,15 @@ library:
   path: {_yaml_scalar(str(s.library.path))}          # root of your organized library
   # name_format tokens: {{artist}} {{title}} {{album}}; a "/" makes subdirs
   name_format: {_yaml_scalar(s.library.name_format)}
-  # .wav has no tag container; the .aiff DJ tools emit often has a broken one
-  transcode_to_flac: {str(s.library.transcode_to_flac).lower()}
 
 sync:
-  preferred_format: {_yaml_scalar(s.sync.preferred_format)}
-  min_bitrate_kbps: {s.sync.min_bitrate_kbps}
+  preferred_format: {_yaml_scalar(s.sync.preferred_format)}   # flac | mp3
+  min_bitrate_kbps: {s.sync.min_bitrate_kbps}   # MP3 floor; 320 is the minimum
+  # seconds a file may differ from Spotify's length (-1 = don't check)
+  length_tolerance_s: {s.sync.length_tolerance_s}
   sldl_release: null            # null = use the pinned default
-  # >>> Extra sldl configuration goes here <<<
-  # Any flag {APP_NAME} doesn't surface can be passed straight through to sldl,
+  # >>> Extra sockseek configuration goes here <<<
+  # Any flag {APP_NAME} doesn't surface can be passed straight through to sockseek,
   # e.g.  extra_args: ["--desperate", "--fast-search"]
   extra_args: []
 
@@ -163,7 +161,7 @@ def _write_empty_watchlist(path: Path) -> None:
     if not path.exists():
         path.write_text(
             f"# Sources {APP_NAME} polls every run. "
-            f"Manage with `{APP_NAME} add <url|query>`.\n"
+            f"Manage with `{APP_NAME} add <spotify playlist url>`.\n"
             "entries: []\n",
             encoding="utf-8",
         )

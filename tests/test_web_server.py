@@ -29,11 +29,14 @@ def _get(app: WebApp, path: str, **headers: str) -> tuple[int, object]:
 
 
 def test_status_reports_counts(tmp_path: Path) -> None:
+    from conftest import track
+
     db = Database.open(":memory:")
-    db.upsert_track(content_hash="h1", filepath="/a.flac", artist="Bicep", title="Glue")
+    miss = db.add_wanted(track("Glue"))
+    db.record_attempt(miss, "no matching results")
     payload = build_status(db)
-    assert payload["tracks"]["downloaded"] == 1
-    assert "queue" in payload and "last_sync" in payload
+    assert payload["tracks"]["wanted"] == 1 and payload["missed"] == 1
+    assert "last_sync" in payload
 
 
 def test_index_is_served(tmp_path: Path) -> None:
@@ -68,7 +71,7 @@ def test_our_own_origin_is_accepted(tmp_path: Path) -> None:
 def test_write_without_a_token_is_rejected(tmp_path: Path) -> None:
     app = _app(tmp_path)
     status, _hdrs, _body = app.handle(
-        "POST", "/api/jobs/scan", {"Host": "127.0.0.1:8765"}, b"{}"
+        "POST", "/api/jobs/ingest", {"Host": "127.0.0.1:8765"}, b"{}"
     )
     assert status == 403
 
@@ -77,7 +80,7 @@ def test_write_with_a_wrong_token_is_rejected(tmp_path: Path) -> None:
     app = _app(tmp_path)
     status, _hdrs, _body = app.handle(
         "POST",
-        "/api/jobs/scan",
+        "/api/jobs/ingest",
         {"Host": "127.0.0.1:8765", "Authorization": "Bearer guessed"},
         b"{}",
     )
@@ -93,7 +96,7 @@ def test_watchlist_is_listed(tmp_path: Path) -> None:
 def test_queue_is_listed(tmp_path: Path) -> None:
     status, payload = _get(_app(tmp_path), "/api/queue")
     assert status == 200
-    assert isinstance(payload, dict) and payload["pending"] == []
+    assert isinstance(payload, dict) and payload["wanted"] == []
 
 
 def test_sse_replays_state_then_backlog(tmp_path: Path) -> None:
@@ -146,9 +149,9 @@ def _post(app: WebApp, path: str, payload: dict, token: str = TOKEN) -> tuple[in
 
 def test_starting_a_job_returns_accepted(tmp_path: Path) -> None:
     app = _with_runner(tmp_path)
-    status, payload = _post(app, "/api/jobs/scan", {})
+    status, payload = _post(app, "/api/jobs/ingest", {})
     assert status == 202
-    assert isinstance(payload, dict) and payload["step"] == "scan"
+    assert isinstance(payload, dict) and payload["step"] == "ingest"
     app.runner.wait(timeout=5)
 
 
@@ -162,7 +165,7 @@ def test_starting_a_job_while_locked_is_409(tmp_path: Path) -> None:
 
     app = _with_runner(tmp_path)
     with pipeline_lock(app.paths):
-        status, payload = _post(app, "/api/jobs/scan", {})
+        status, payload = _post(app, "/api/jobs/ingest", {})
     assert status == 409
     assert isinstance(payload, dict) and "already in progress" in payload["error"]
 
@@ -205,10 +208,21 @@ def test_unwatching_a_source(tmp_path: Path) -> None:
     assert json.loads(body)["source"] == SPOTIFY
 
 
-def test_enqueueing_a_track(tmp_path: Path) -> None:
-    status, payload = _post(_app(tmp_path), "/api/queue", {"source": "Bicep - Glue"})
+def test_enqueueing_a_track_goes_through_spotify(tmp_path: Path) -> None:
+    from conftest import FakeSpotify, track
+
+    app = _app(tmp_path)
+    app.spotify = lambda _secrets: FakeSpotify(search={"Bicep - Glue": track("Glue")})
+    status, payload = _post(app, "/api/queue", {"source": "Bicep - Glue"})
     assert status == 201
-    assert isinstance(payload, dict) and payload["outcome"] in {"queued", "duplicate"}
+    assert isinstance(payload, dict) and payload["outcome"] == "queued"
+    status, listed = _get(app, "/api/queue")
+    assert isinstance(listed, dict) and [w["track"] for w in listed["wanted"]] == ["Artist - Glue"]
+
+
+def test_enqueueing_without_spotify_is_400(tmp_path: Path) -> None:
+    status, payload = _post(_app(tmp_path), "/api/queue", {"source": "Bicep - Glue"})
+    assert status == 400 and isinstance(payload, dict) and "SPOTIFY" in payload["error"]
 
 
 def test_enqueueing_nothing_is_400(tmp_path: Path) -> None:

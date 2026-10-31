@@ -40,11 +40,11 @@ def test_runner_starts_idle(tmp_path: Path) -> None:
 def test_runner_runs_a_step_and_finishes(tmp_path: Path) -> None:
     done = threading.Event()
     runner = JobRunner(_paths(tmp_path), lambda _step: done.set())
-    runner.start("scan")
+    runner.start("ingest")
     assert done.wait(timeout=5)
     runner.wait(timeout=5)
     assert runner.state().status == "finished"
-    assert runner.state().step == "scan"
+    assert runner.state().step == "ingest"
 
 
 def test_runner_records_a_failure(tmp_path: Path) -> None:
@@ -70,13 +70,13 @@ def test_runner_refuses_when_the_lock_is_held(tmp_path: Path) -> None:
     runner = JobRunner(paths, lambda _step: None)
     with pipeline_lock(paths):
         with pytest.raises(AlreadyRunning):
-            runner.start("scan")
+            runner.start("ingest")
 
 
 def test_runner_releases_the_lock_when_the_job_ends(tmp_path: Path) -> None:
     paths = _paths(tmp_path)
     runner = JobRunner(paths, lambda _step: None)
-    runner.start("scan")
+    runner.start("ingest")
     runner.wait(timeout=5)
     with pipeline_lock(paths):  # free again
         pass
@@ -94,4 +94,4 @@ def test_pipeline_logs_reach_a_subscriber(tmp_path: Path) -> None:
 
 
 def test_every_named_step_is_known() -> None:
-    assert set(STEP_NAMES) == {"run", "sync", "scan", "dedup"}
+    assert set(STEP_NAMES) == {"run", "sync", "ingest", "dedup"}

@@ -1,134 +1,148 @@
-"""The pipeline steps, exercised without a CLI runner.
+"""End to end: playlists in, tagged deduplicated files out — with fakes for the network.
 
-This is what pulling orchestration out of ``cli.py`` buys: each step's decisions
-— including its reasons for doing nothing — are assertable directly, with no
-Typer, no console, and no output parsing.
+These are the behaviours the tool exists for: download each recording once,
+maintain what it downloaded, ignore everything it didn't, and do nothing at
+all when nothing changed.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
+import mutagen
 
-from selecta.config import AppPaths, Secrets, Settings, Watchlist, WatchlistEntry
-from selecta.db import Database, QueueStatus, SourceChannel
-from selecta.pipeline import (
-    PipelineContext,
-    SkipReason,
-    dedup_step,
-    inbox_step,
-    poll_and_drain_step,
-    sync_step,
-)
+from conftest import FakeSockseek, FakeSpotify, make_context, track, write_clip
+from selecta.config import Secrets
+from selecta.db import Database, TrackStatus
+from selecta.pipeline import SkipReason, dedup_step, ingest_step, sync_step
+from selecta.spotify import Playlist, SpotifyError
+
+A = "https://open.spotify.com/playlist/a"
+B = "https://open.spotify.com/playlist/b"
 
 
-def _ctx(tmp_path: Path, **overrides: object) -> PipelineContext:
-    defaults: dict[str, object] = {
-        "paths": AppPaths(config_dir=tmp_path / "cfg", data_dir=tmp_path / "data"),
-        "settings": Settings.model_validate({"library": {"path": str(tmp_path / "lib")}}),
-        "secrets": Secrets(slsk_user="u", slsk_pass="p"),
-        "watchlist": Watchlist(entries=[WatchlistEntry(source="spotify:playlist:x")]),
-    }
-    defaults.update(overrides)
-    return PipelineContext(**defaults)  # type: ignore[arg-type]
+def _library(tmp_path: Path) -> list[str]:
+    return sorted(p.name for p in (tmp_path / "lib").glob("*.flac"))
 
 
-# --------------------------------------------------------------------------- #
-# sync_step: the two ways it declines to run
-# --------------------------------------------------------------------------- #
-
-
-def test_sync_step_skips_an_empty_watchlist(tmp_path: Path) -> None:
-    db = Database.open(":memory:")
-    result = sync_step(db, _ctx(tmp_path, watchlist=Watchlist()))
-    assert result.skipped is SkipReason.EMPTY_WATCHLIST
-    assert result.sync is None and result.ingest is None
-
-
-def test_sync_step_skips_without_soulseek_credentials(tmp_path: Path) -> None:
-    db = Database.open(":memory:")
-    result = sync_step(db, _ctx(tmp_path, secrets=Secrets()))
-    assert result.skipped is SkipReason.NO_CREDENTIALS
-
-
-def test_sync_step_reports_no_skip_when_it_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import selecta.pipeline as pipeline
-    from selecta.sync import SyncSummary
-
-    monkeypatch.setattr(pipeline, "ensure_downloader", lambda _p, _s: tmp_path / "bin")
-    monkeypatch.setattr(
-        "selecta.sync.run_sync", lambda db, **kw: SyncSummary(run_id=1, added=2, failed=0)
+def test_a_sync_downloads_tags_and_files_every_new_track(tmp_path: Path) -> None:
+    glue = track("Glue", artists=("Bicep",), isrc="GB1")
+    shared = track("Atlas", artists=("Bicep",))
+    runner = FakeSockseek()
+    ctx = make_context(
+        tmp_path,
+        playlists={A: Playlist("A", [glue, shared]), B: Playlist("B", [shared])},
+        runner=runner,
     )
     db = Database.open(":memory:")
-    result = sync_step(db, _ctx(tmp_path))
-    assert result.skipped is None
-    assert result.sync is not None and result.sync.added == 2
-    assert result.ingest is not None
+
+    result = sync_step(db, ctx)
+
+    assert result.poll is not None and result.poll.new == 2
+    assert len(runner.calls) == 1  # one sockseek run for every playlist
+    assert sorted(r["Title"] for r in runner.requests[0]) == ["Atlas", "Glue"]  # Atlas once
+    assert _library(tmp_path) == ["Bicep - Atlas.flac", "Bicep - Glue.flac"]
+    assert all(t.status == TrackStatus.READY for t in db.all_tracks())
+    tags = mutagen.File(tmp_path / "lib" / "Bicep - Glue.flac")
+    assert tags["TITLE"] == ["Glue"] and tags["ISRC"] == ["GB1"]
 
 
-# --------------------------------------------------------------------------- #
-# analyze_step
-# --------------------------------------------------------------------------- #
-
-
-# --------------------------------------------------------------------------- #
-# dedup_step / tag_step / inbox_step
-# --------------------------------------------------------------------------- #
-
-
-def test_dedup_step_reports_forgotten_and_kept(tmp_path: Path) -> None:
-    present = tmp_path / "here.flac"
-    present.write_bytes(b"x")
+def test_rerunning_with_nothing_new_does_nothing(tmp_path: Path) -> None:
+    runner = FakeSockseek()
+    ctx = make_context(tmp_path, playlists={A: Playlist("A", [track("Glue")])}, runner=runner)
     db = Database.open(":memory:")
-    kept = db.upsert_track(
-        content_hash="a", filepath=str(present), artist="A", title="Song"
+    sync_step(db, ctx)
+    before = {p: p.stat().st_mtime_ns for p in (tmp_path / "lib").rglob("*")}
+
+    result = sync_step(db, ctx)
+
+    assert len(runner.calls) == 1  # no second sockseek run
+    assert result.download is None and result.ingest is not None and result.ingest.placed == 0
+    assert {p: p.stat().st_mtime_ns for p in (tmp_path / "lib").rglob("*")} == before
+    assert dedup_step(db).removed == []
+
+
+def test_files_selecta_did_not_download_are_ignored(tmp_path: Path) -> None:
+    ctx = make_context(tmp_path, playlists={A: Playlist("A", [track("Glue")])})
+    theirs = write_clip(tmp_path / "lib" / "Somebody - Something.flac", freq=777.0)
+    same_name = write_clip(tmp_path / "lib" / "Artist - Glue.flac", freq=888.0)
+    snapshot = {p: p.read_bytes() for p in (theirs, same_name)}
+    db = Database.open(":memory:")
+
+    sync_step(db, ctx)
+    dedup_step(db)
+
+    assert {p: p.read_bytes() for p in snapshot} == snapshot
+    owned = {t.filepath for t in db.all_tracks()}
+    assert owned == {str(tmp_path / "lib" / "Artist - Glue (2).flac")}
+
+
+def test_a_deleted_file_is_downloaded_again_while_its_playlist_lists_it(tmp_path: Path) -> None:
+    runner = FakeSockseek()
+    ctx = make_context(tmp_path, playlists={A: Playlist("A", [track("Glue")])}, runner=runner)
+    db = Database.open(":memory:")
+    sync_step(db, ctx)
+    (tmp_path / "lib" / "Artist - Glue.flac").unlink()
+
+    result = sync_step(db, ctx)
+
+    assert result.reconcile.requeued
+    assert len(runner.calls) == 2
+    assert _library(tmp_path) == ["Artist - Glue.flac"]
+
+
+def test_a_track_soulseek_lacks_is_retried_on_the_next_run(tmp_path: Path) -> None:
+    playlists = {A: Playlist("A", [track("Glue"), track("Rare")])}
+    db = Database.open(":memory:")
+    first = FakeSockseek(missing={"Rare"})
+    sync_step(db, make_context(tmp_path, playlists=playlists, runner=first))
+    assert [t.title for t in db.missed_tracks()] == ["Rare"]
+
+    retry = FakeSockseek()
+    sync_step(db, make_context(tmp_path, playlists=playlists, runner=retry))
+
+    assert [r["Title"] for r in retry.requests[0]] == ["Rare"]  # only what's missing
+    assert db.missed_tracks() == []
+
+
+def test_downloads_wait_for_soulseek_credentials(tmp_path: Path) -> None:
+    runner = FakeSockseek()
+    ctx = make_context(
+        tmp_path, playlists={A: Playlist("A", [track("Glue")])}, runner=runner, secrets=Secrets()
     )
-    db.upsert_track(
-        content_hash="b", filepath=str(tmp_path / "gone.flac"), artist="B", title="Other"
-    )
-
-    result = dedup_step(db)
-    assert result.forgotten == [2], "the row whose file vanished is forgotten"
-    assert kept in result.kept
-
-
-def test_inbox_step_returns_none_without_a_configured_inbox(tmp_path: Path) -> None:
     db = Database.open(":memory:")
-    assert inbox_step(db, _ctx(tmp_path)) is None
+    result = sync_step(db, ctx)
+    assert result.download_skipped is SkipReason.NO_SOULSEEK_CREDENTIALS and runner.calls == []
+    assert db.tracks_by_status(TrackStatus.WANTED)
 
 
-# --------------------------------------------------------------------------- #
-# poll_and_drain_step
-# --------------------------------------------------------------------------- #
-
-
-def test_poll_and_drain_skips_both_halves_when_there_is_nothing_to_do(
-    tmp_path: Path,
-) -> None:
-    """A loose-query watchlist is not pollable, and an empty queue is not drained."""
+def test_spotify_being_down_still_downloads_what_was_already_wanted(tmp_path: Path) -> None:
     db = Database.open(":memory:")
-    ctx = _ctx(tmp_path, watchlist=Watchlist(entries=[WatchlistEntry(source="Bicep - Glue")]))
-    result = poll_and_drain_step(db, ctx)
-    assert result.poll is None and result.drain is None
+    db.add_wanted(track("Glue"))
+
+    def down(_secrets: Secrets) -> FakeSpotify:
+        raise SpotifyError("Spotify needs a one-time login")
+
+    ctx = make_context(tmp_path, playlists={A: Playlist("A", [])})
+    from dataclasses import replace
+
+    result = sync_step(db, replace(ctx, spotify=down))
+    assert result.poll_skipped is SkipReason.NO_SPOTIFY and "login" in (result.poll_error or "")
+    assert result.download is not None and result.download.downloaded == 1
 
 
-def test_poll_and_drain_drains_a_pending_queue(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import selecta.pipeline as pipeline
-    from selecta.queue import DrainSummary
+def test_an_empty_watchlist_says_so(tmp_path: Path) -> None:
+    result = sync_step(Database.open(":memory:"), make_context(tmp_path))
+    assert result.poll_skipped is SkipReason.EMPTY_WATCHLIST and result.download is None
 
+
+def test_ingest_step_resumes_a_stopped_run(tmp_path: Path) -> None:
+    ctx = make_context(tmp_path, playlists={A: Playlist("A", [track("Glue")])})
     db = Database.open(":memory:")
-    db.enqueue_raw(source_channel=SourceChannel.CLI, raw_input="Bicep - Glue")
-    monkeypatch.setattr(pipeline, "ensure_downloader", lambda _p, _s: tmp_path / "bin")
-    monkeypatch.setattr(
-        "selecta.queue.drain_queue", lambda db, s, sec, **kw: DrainSummary(done=1)
-    )
+    tid = db.add_wanted(track("Glue"))
+    path = write_clip(tmp_path / "lib" / ".incoming" / "x.flac")
+    from selecta.hashing import hash_file
 
-    ctx = _ctx(tmp_path, watchlist=Watchlist(entries=[WatchlistEntry(source="Bicep - Glue")]))
-    result = poll_and_drain_step(db, ctx)
-    assert result.drain is not None and result.drain.done == 1
-    assert db.queue_by_status(QueueStatus.PENDING)  # the fake drain left it pending
+    db.record_download(tid, filepath=str(path), content_hash=hash_file(path), format="flac")
+    assert ingest_step(db, ctx).placed == 1
+    assert db.get_track(tid).status == TrackStatus.READY  # type: ignore[union-attr]

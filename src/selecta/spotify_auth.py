@@ -28,8 +28,6 @@ REDIRECT_URI = f"http://127.0.0.1:{REDIRECT_PORT}/callback"
 SCOPES: tuple[str, ...] = (
     "playlist-read-private",
     "playlist-read-collaborative",
-    "user-library-read",
-    "user-top-read",
 )
 
 # (expected_state) -> (code, state) once the browser hits the callback.

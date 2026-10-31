@@ -1,109 +1,142 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Spotify playlist reading (track listings only; no audio features)."""
+"""Spotify Web API reads: playlist listings, single tracks, and search.
+
+Spotify is the source of truth for *what* a track is — its id, ISRC, artists,
+title, album and length. selecta never asks it for audio features (deprecated
+in Nov 2024) and never writes to it.
+"""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+import re
 from dataclasses import dataclass
-from typing import Any, NoReturn, Protocol
+from typing import Any, Protocol
 
-from selecta import APP_NAME, install_hint
+from selecta import APP_NAME
 from selecta.config import Secrets
 
 _log = logging.getLogger(__name__)
 
 __all__ = [
-    "LIKED_SOURCE",
-    "PlaylistReader",
+    "Playlist",
+    "SpotifyAPI",
     "SpotifyError",
     "SpotifyTrack",
-    "TOP_SOURCE",
-    "is_spotify_ref",
-    "is_spotify_url",
-    "read_liked_tracks",
-    "read_playlist_tracks",
-    "read_top_tracks",
+    "connect",
+    "is_playlist_ref",
+    "is_track_ref",
+    "parse_track",
 ]
-
-# Pseudo-sources accepted by the `add` command for the user's own listening data.
-LIKED_SOURCE = "spotify:liked"
-TOP_SOURCE = "spotify:top"
-
-# Raised from two import sites; the extra's name tracks the distribution name.
-_SPOTIPY_MISSING = f"spotipy not installed. Install the extra: {install_hint('spotify')}"
 
 # The one-time browser authorization that mints SPOTIFY_REFRESH_TOKEN.
 _AUTH_COMMAND = f"{APP_NAME} spotify-auth"
 
+# open.spotify.com/{kind}/{id} (optionally /intl-xx/) or spotify:{kind}:{id}.
+_REF = re.compile(
+    r"(?:open\.spotify\.com/(?:intl-[a-z-]+/)?(?P<kind>playlist|track)/(?P<id>[A-Za-z0-9]+)"
+    r"|^spotify:(?P<kind2>playlist|track):(?P<id2>[A-Za-z0-9]+))",
+    re.IGNORECASE,
+)
+
 
 class SpotifyError(RuntimeError):
-    """Raised when Spotify reading is misconfigured or fails."""
+    """Spotify reading is misconfigured or failed."""
 
 
 @dataclass(frozen=True)
 class SpotifyTrack:
-    artist: str
+    spotify_id: str
+    artists: tuple[str, ...]
     title: str
-    uri: str | None = None
+    album: str | None = None
+    duration_ms: int | None = None
     isrc: str | None = None
 
+    @property
+    def artist(self) -> str:
+        """The primary artist — what a Soulseek search and the dedup key use."""
+        return self.artists[0]
 
-# A reader turns a playlist URL + credentials into its current tracks.
-PlaylistReader = Callable[[str, Secrets], list[SpotifyTrack]]
-
-
-class _UserClient(Protocol):
-    """The slice of spotipy's client the user-data feeds actually call.
-
-    Annotating these as ``object`` forced a ``type: ignore`` at every call site;
-    naming the four methods lets the type checker do its job instead.
-    """
-
-    def next(self, result: dict[str, Any]) -> dict[str, Any] | None: ...
-    def current_user_saved_tracks(self, limit: int = ...) -> dict[str, Any]: ...
-    def current_user_top_tracks(
-        self, limit: int = ..., time_range: str = ...
-    ) -> dict[str, Any]: ...
+    @property
+    def artists_display(self) -> str:
+        return ", ".join(self.artists)
 
 
-def _track_from_payload(track: Any) -> SpotifyTrack | None:
-    """Map one API track object to a SpotifyTrack; None if it isn't usable."""
-    track = track or {}
-    artists = track.get("artists") or []
-    name = track.get("name")
-    if not name or not artists:
+@dataclass(frozen=True)
+class Playlist:
+    name: str | None
+    tracks: list[SpotifyTrack]
+
+
+class SpotifyAPI(Protocol):
+    """The three reads selecta makes. Tests substitute a fake."""
+
+    def playlist(self, ref: str) -> Playlist: ...
+    def track(self, ref: str) -> SpotifyTrack: ...
+    def search(self, query: str) -> SpotifyTrack | None: ...
+
+
+def _ref(source: str) -> tuple[str, str] | None:
+    match = _REF.search(source.strip())
+    if match is None:
         return None
-    external_ids = track.get("external_ids") or {}
+    kind = (match.group("kind") or match.group("kind2")).lower()
+    return kind, match.group("id") or match.group("id2")
+
+
+def is_playlist_ref(source: str) -> bool:
+    ref = _ref(source)
+    return ref is not None and ref[0] == "playlist"
+
+
+def is_track_ref(source: str) -> bool:
+    ref = _ref(source)
+    return ref is not None and ref[0] == "track"
+
+
+def _normalize_isrc(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip().upper().replace("-", "")
+    return cleaned or None
+
+
+def parse_track(payload: Any) -> SpotifyTrack | None:
+    """Map one API track object to a :class:`SpotifyTrack`; None if unusable.
+
+    Local files, podcast episodes and tracks Spotify has withdrawn (no id) have
+    nothing a Soulseek search could find reliably, so they are skipped.
+    """
+    if not isinstance(payload, dict) or payload.get("is_local"):
+        return None
+    if payload.get("type", "track") != "track":
+        return None
+    spotify_id = payload.get("id")
+    name = payload.get("name")
+    artists = tuple(
+        a["name"] for a in payload.get("artists") or [] if isinstance(a, dict) and a.get("name")
+    )
+    if not spotify_id or not name or not artists:
+        return None
+    album = payload.get("album") or {}
+    duration = payload.get("duration_ms")
     return SpotifyTrack(
-        artist=artists[0].get("name", ""),
+        spotify_id=spotify_id,
+        artists=artists,
         title=name,
-        uri=track.get("uri"),
-        isrc=external_ids.get("isrc"),
+        album=album.get("name") or None,
+        duration_ms=duration if isinstance(duration, int) and duration > 0 else None,
+        isrc=_normalize_isrc((payload.get("external_ids") or {}).get("isrc")),
     )
 
 
-def is_spotify_url(source: str) -> bool:
-    """True if ``source`` looks like a Spotify *playlist* link/URI (used by polling)."""
-    s = source.strip().lower()
-    return "open.spotify.com/playlist/" in s or s.startswith("spotify:playlist:")
+def _user_access_token(secrets: Secrets) -> str:  # pragma: no cover - live network
+    """Mint a user access token from SPOTIFY_REFRESH_TOKEN.
 
-
-def is_spotify_ref(source: str) -> bool:
-    """True if ``source`` is any Spotify link/URI (track, album, or playlist)."""
-    s = source.strip().lower()
-    return "open.spotify.com/" in s or s.startswith("spotify:")
-
-
-def _user_access_token(secrets: Secrets) -> str | None:  # pragma: no cover - live network
-    """Mint a user access token from SPOTIFY_REFRESH_TOKEN, or None if unset.
-
-    Spotify requires *user* authorization for playlist reads on dev-mode apps,
-    so the refresh token (from sockseek's one-time browser login) is the only
-    reliable way to poll. Failures raise SpotifyError so polling degrades.
+    Spotify requires *user* authorization for playlist reads on dev-mode apps
+    (since 2025), so the refresh token is the only reliable way to poll.
     """
-    if not secrets.spotify_refresh_token:
-        return None
     import base64
     import json
     from urllib.parse import urlencode
@@ -134,126 +167,64 @@ def _user_access_token(secrets: Secrets) -> str | None:  # pragma: no cover - li
     return token
 
 
-def read_playlist_tracks(url: str, secrets: Secrets) -> list[SpotifyTrack]:  # pragma: no cover
-    """Read a playlist's tracks via spotipy.
+class _Spotipy:  # pragma: no cover - live network; exercised through fakes
+    """:class:`SpotifyAPI` over spotipy. Its retries honour 429 Retry-After."""
 
-    Uses the user token from ``SPOTIFY_REFRESH_TOKEN`` when present (required
-    for playlist reads on dev-mode apps since 2025), falling back to the
-    client-credentials flow. spotipy's built-in retries honour Retry-After on
-    429s, so rate limiting backs off properly.
-    """
+    def __init__(self, secrets: Secrets) -> None:
+        import spotipy
+
+        self._client = spotipy.Spotify(
+            auth=_user_access_token(secrets), retries=5, backoff_factor=0.8
+        )
+
+    def playlist(self, ref: str) -> Playlist:
+        parsed = _ref(ref)
+        if parsed is None or parsed[0] != "playlist":
+            raise SpotifyError(f"not a Spotify playlist: {ref!r}")
+        try:
+            meta = self._client.playlist(parsed[1], fields="name")
+            tracks: list[SpotifyTrack] = []
+            page = self._client.playlist_items(parsed[1], additional_types=("track",))
+            while page is not None:
+                for item in page.get("items", []):
+                    # The 2026 API nests the track under "item"; older ones use "track".
+                    track = parse_track(item.get("track") or item.get("item"))
+                    if track is not None:
+                        tracks.append(track)
+                page = self._client.next(page) if page.get("next") else None
+        except Exception as exc:
+            raise SpotifyError(f"Spotify API error for {ref}: {exc}") from exc
+        return Playlist(name=(meta or {}).get("name"), tracks=tracks)
+
+    def track(self, ref: str) -> SpotifyTrack:
+        parsed = _ref(ref)
+        if parsed is None or parsed[0] != "track":
+            raise SpotifyError(f"not a Spotify track: {ref!r}")
+        try:
+            track = parse_track(self._client.track(parsed[1]))
+        except Exception as exc:
+            raise SpotifyError(f"Spotify API error for {ref}: {exc}") from exc
+        if track is None:
+            raise SpotifyError(f"Spotify returned no usable track for {ref}")
+        return track
+
+    def search(self, query: str) -> SpotifyTrack | None:
+        try:
+            result = self._client.search(q=query, type="track", limit=1)
+        except Exception as exc:
+            raise SpotifyError(f"Spotify search failed for {query!r}: {exc}") from exc
+        items = ((result or {}).get("tracks") or {}).get("items") or []
+        return parse_track(items[0]) if items else None
+
+
+def connect(secrets: Secrets) -> SpotifyAPI:
+    """A live Spotify client, or :class:`SpotifyError` naming what's missing."""
     if not (secrets.spotify_client_id and secrets.spotify_client_secret):
         raise SpotifyError(
             "Spotify credentials missing. Set SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET in .env."
         )
-    try:
-        import spotipy
-        from spotipy.oauth2 import SpotifyClientCredentials
-    except ImportError as exc:
-        raise SpotifyError(_SPOTIPY_MISSING) from exc
-
-    token = _user_access_token(secrets)
-    if token is not None:
-        _log.debug("spotify: using user token (refresh grant)")
-        client = spotipy.Spotify(auth=token, retries=5, backoff_factor=0.8)
-    else:
-        _log.debug("spotify: no refresh token; using client-credentials")
-        client = spotipy.Spotify(
-            auth_manager=SpotifyClientCredentials(
-                client_id=secrets.spotify_client_id,
-                client_secret=secrets.spotify_client_secret,
-            ),
-            retries=5,
-            backoff_factor=0.8,
-        )
-    tracks: list[SpotifyTrack] = []
-    try:
-        results = client.playlist_items(url)
-        while results is not None:
-            for item in results.get("items", []):
-                # The 2026 API nests the track under "item"; older responses
-                # (and cached fixtures) use "track". Accept both.
-                parsed = _track_from_payload(item.get("track") or item.get("item"))
-                if parsed is not None:
-                    tracks.append(parsed)
-            results = client.next(results) if results.get("next") else None
-    except Exception as exc:
-        # Spotify now requires user auth for playlist reads on newer dev-mode
-        # apps; polling is best-effort (sockseek expands playlists itself), so
-        # any API failure must degrade to a skip, never a crash.
-        raise SpotifyError(f"Spotify API error for {url}: {exc}") from exc
-    return tracks
-
-
-def _require_user_client(secrets: Secrets, source: str) -> _UserClient:  # pragma: no cover
-    """A spotipy client with *user* auth — liked/top data has no app-only path."""
-    try:
-        import spotipy
-    except ImportError as exc:
-        raise SpotifyError(_SPOTIPY_MISSING) from exc
-    token = _user_access_token(secrets)
-    if token is None:
+    if not secrets.spotify_refresh_token:
         raise SpotifyError(
-            f"{source} needs a Spotify user login. Run '{_AUTH_COMMAND}' to authorize."
+            f"Spotify needs a one-time login for playlist reads. Run '{_AUTH_COMMAND}'."
         )
-    client: _UserClient = spotipy.Spotify(auth=token, retries=5, backoff_factor=0.8)
-    return client
-
-
-def _raise_for_scope(exc: Exception, source: str, scope: str) -> NoReturn:
-    """Map a 403 onto an actionable message; re-raise anything else wrapped."""
-    if getattr(exc, "http_status", None) == 403:
-        raise SpotifyError(
-            f"The Spotify token lacks the '{scope}' scope needed for {source} "
-            f"(tokens minted by sockseek don't have it). Run '{_AUTH_COMMAND}' "
-            "to re-authorize with all needed scopes."
-        ) from exc
-    raise SpotifyError(f"Spotify API error for {source}: {exc}") from exc
-
-
-def _collect_pages(  # pragma: no cover - live network
-    client: _UserClient, first: dict[str, Any] | None, into: list[SpotifyTrack]
-) -> None:
-    """Walk a paginated listing, appending every usable track.
-
-    The 2026 API nests each row under "item"; older responses (and cached
-    fixtures) use "track". Accept both.
-    """
-    results = first
-    while results is not None:
-        for item in results.get("items", []):
-            parsed = _track_from_payload(item.get("track") or item.get("item"))
-            if parsed is not None:
-                into.append(parsed)
-        results = client.next(results) if results.get("next") else None
-
-
-def read_liked_tracks(source: str, secrets: Secrets) -> list[SpotifyTrack]:  # pragma: no cover
-    """The user's Liked Songs (scope: user-library-read), fully paginated."""
-    client = _require_user_client(secrets, source)
-    tracks: list[SpotifyTrack] = []
-    try:
-        _collect_pages(client, client.current_user_saved_tracks(limit=50), tracks)
-    except SpotifyError:
-        raise
-    except Exception as exc:
-        _raise_for_scope(exc, source, "user-library-read")
-    return tracks
-
-
-def read_top_tracks(source: str, secrets: Secrets) -> list[SpotifyTrack]:  # pragma: no cover
-    """The user's top ~50 tracks, medium term (scope: user-top-read)."""
-    client = _require_user_client(secrets, source)
-    tracks: list[SpotifyTrack] = []
-    try:
-        results = client.current_user_top_tracks(limit=50, time_range="medium_term")
-        for item in (results or {}).get("items", []):
-            # Top-tracks items are bare track objects (not nested).
-            parsed = _track_from_payload(item)
-            if parsed is not None:
-                tracks.append(parsed)
-    except SpotifyError:
-        raise
-    except Exception as exc:
-        _raise_for_scope(exc, source, "user-top-read")
-    return tracks
+    return _Spotipy(secrets)

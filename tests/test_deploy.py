@@ -22,11 +22,10 @@ def test_compose_parses_and_mounts_config_and_data() -> None:
     assert svc["command"] == ["run"]
 
 
-def test_dockerfile_bundles_native_deps_and_entrypoint() -> None:
+def test_dockerfile_installs_the_package_and_entrypoint() -> None:
     text = (ROOT / "docker" / "Dockerfile").read_text()
-    assert "ffmpeg" in text
     assert 'ENTRYPOINT ["selecta"]' in text
-    assert "[spotify]" in text
+    assert "pip install ." in text
 
 
 def test_systemd_units_exist() -> None:

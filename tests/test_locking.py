@@ -70,7 +70,7 @@ def test_cli_refuses_to_run_while_locked(tmp_path: Path) -> None:
     with pipeline_lock(paths):
         result = runner.invoke(
             app,
-            ["--config", str(config_dir), "--data", str(tmp_path / "data"), "scan"],
+            ["--config", str(config_dir), "--data", str(tmp_path / "data"), "dedup"],
         )
     assert result.exit_code == 1
     assert "already in progress" in result.output
