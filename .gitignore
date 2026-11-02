@@ -16,6 +16,7 @@ config/watchlist.yaml
 *.sqlite
 *.sqlite3
 models/
+.cache
 .cache/
 
 # Logs and detached-run droppings
