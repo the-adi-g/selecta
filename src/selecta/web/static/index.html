@@ -30,9 +30,32 @@
   .row input { flex: 1; font: inherit; padding: .35rem .5rem; }
   .muted { opacity: .55; }
   .err { color: #d23; }
+  .big { font-size: 1.25rem; padding: .8rem 1.6rem; margin-right: .8rem; }
+  #summary { font-size: 1.3rem; margin: 0 0 1rem; }
+  #message { margin: 0 0 1rem; min-height: 1.5em; }
+  nav a { margin-right: 1rem; }
+  details summary { cursor: pointer; margin-bottom: .6rem; }
 </style>
 
-<h1><span id="app-name"></span> &nbsp;<span id="state" class="muted">connecting…</span></h1>
+<h1><span id="app-name"></span></h1>
+
+<p id="summary" class="muted">…</p>
+
+<section id="main">
+  <button id="get" class="big">Get new music</button>
+  <button id="open" class="big">Open music folder</button>
+  <p id="message"></p>
+</section>
+
+<nav>
+  Settings:
+  <a data-step="soulseek" href="#">Soulseek login</a>
+  <a data-step="spotify_app" href="#">Spotify</a>
+  <a data-step="folder" href="#">Music folder</a>
+</nav>
+
+<details>
+<summary>More options</summary>
 
 <section id="actions"></section>
 
@@ -40,17 +63,18 @@
 
 <section>
   <div class="row">
-    <input id="src" placeholder="Spotify playlist URL to watch">
-    <button onclick="addSource()">watch</button>
+    <input id="src" placeholder="Spotify playlist link to watch">
+    <button onclick="addSource()">Watch</button>
   </div>
   <div class="row">
-    <input id="q" placeholder="artist - title, or a Spotify track URL to queue">
-    <button onclick="enqueue()">queue</button>
+    <input id="q" placeholder="Artist - title, or a Spotify song link to add">
+    <button onclick="enqueue()">Add</button>
   </div>
   <table id="sources"></table>
 </section>
 
 <pre id="log"></pre>
+</details>
 
 <script>
 const TOKEN = new URLSearchParams(location.search).get("token") || "";
@@ -78,6 +102,14 @@ document.getElementById("actions").innerHTML =
   STEPS.map((s) => `<button data-step="${s}">${s}</button>`).join("");
 for (const b of document.querySelectorAll("#actions button")) {
   b.onclick = () => start(b.dataset.step);
+}
+document.getElementById("get").onclick = () => start("run");
+document.getElementById("open").onclick = async () => {
+  const res = await api("/api/open-folder", { method: "POST", body: "{}" });
+  if (!res.ok) await fail(res);
+};
+for (const a of document.querySelectorAll("nav a")) {
+  a.href = `/setup?step=${a.dataset.step}&token=${encodeURIComponent(TOKEN)}`;
 }
 
 async function start(step) {
@@ -115,12 +147,24 @@ async function enqueue() {
 }
 
 function setState(s) {
-  const label = document.getElementById("state");
+  const msg = document.getElementById("message");
   const busy = s.status === "running";
-  label.className = s.status === "failed" ? "err" : "muted";
-  label.textContent = busy
-    ? `running ${s.step}…`
-    : s.status === "failed" ? `${s.step} failed: ${s.error}` : s.status;
+  msg.className = s.status === "failed" ? "err" : "muted";
+  msg.textContent = "";
+  if (busy) {
+    msg.textContent = "Getting your music… this can take a while.";
+  } else if (s.status === "failed") {
+    msg.textContent = s.error || "Something went wrong.";
+    if ((s.error || "").includes("Soulseek")) {
+      const link = document.createElement("a");
+      link.href = `/setup?step=soulseek&token=${encodeURIComponent(TOKEN)}`;
+      link.textContent = " Fix your Soulseek login";
+      msg.append(link);
+    }
+  } else if (s.status === "finished") {
+    msg.textContent = "All done.";
+  }
+  document.getElementById("get").disabled = busy;
   for (const b of document.querySelectorAll("#actions button")) b.disabled = busy;
 }
 
@@ -128,6 +172,7 @@ async function refresh() {
   const res = await api("/api/status");
   if (!res.ok) return;
   const s = await res.json();
+  document.getElementById("summary").textContent = s.summary;
   document.getElementById("status").innerHTML =
     Object.entries(s.tracks).map(([k, v]) => `<tr><td>${k}</td><td class="n">${v}</td></tr>`).join("")
     + (s.missed

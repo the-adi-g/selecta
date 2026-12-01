@@ -12,6 +12,7 @@ import os
 import stat
 import tarfile
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -499,13 +500,62 @@ def test_default_runner_raises_the_limit_before_starting_sockseek(
     order: list[str] = []
     monkeypatch.setattr(sync_mod, "raise_open_file_limit", lambda *a, **k: order.append("limit"))
 
-    class _Done:
-        returncode = 0
+    class _Proc:
+        def __init__(self, *_a: object, **_k: object) -> None:
+            order.append("run")
+            self.stdout = iter(["hello\n"])
 
-    def fake_run(*_args: object, **_kwargs: object) -> _Done:
-        order.append("run")
-        return _Done()
+        def wait(self) -> int:
+            return 0
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "Popen", _Proc)
     assert sync_mod.default_runner(["sockseek"]) == 0
     assert order == ["limit", "run"]
+
+
+def _fake_popen(monkeypatch: pytest.MonkeyPatch, lines: list[str], rc: int) -> list[str]:
+    import subprocess
+
+    events: list[str] = []
+
+    class _Proc:
+        def __init__(self, *_a: object, **_k: object) -> None:
+            def gen() -> Iterator[str]:
+                for line in lines:
+                    events.append("read")
+                    yield line
+
+            self.stdout = gen()
+
+        def wait(self) -> int:
+            events.append("wait")
+            return rc
+
+    monkeypatch.setattr(subprocess, "Popen", _Proc)
+    monkeypatch.setattr("selecta.sync.raise_open_file_limit", lambda *a, **k: None)
+    return events
+
+
+def test_default_runner_echoes_every_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import selecta.sync as sync_mod
+
+    _fake_popen(monkeypatch, ["one\n", "two\n"], 3)
+    assert sync_mod.default_runner(["sockseek"]) == 3
+    assert capsys.readouterr().out == "one\ntwo\n"
+
+
+def test_default_runner_raises_on_a_login_failure_after_exit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import selecta.sync as sync_mod
+
+    events = _fake_popen(
+        monkeypatch, ["starting\n", f"{sync_mod.LOGIN_FAILURE_MARKERS[0]}: x\n", "more\n"], 1
+    )
+    with pytest.raises(sync_mod.SoulseekLoginError) as info:
+        sync_mod.default_runner(["sockseek"])
+    assert str(info.value) == "Soulseek didn't accept your username or password."
+    assert events == ["read", "read", "read", "wait"]
+    assert "more" in capsys.readouterr().out

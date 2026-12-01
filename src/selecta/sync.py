@@ -17,6 +17,7 @@ import logging
 import os
 import platform
 import subprocess
+import sys
 import tarfile
 import zipfile
 from collections.abc import Callable, Mapping
@@ -38,7 +39,9 @@ __all__ = [
     "Invocation",
     "Platform",
     "SLDL_RELEASE",
+    "LOGIN_FAILURE_MARKERS",
     "SldlError",
+    "SoulseekLoginError",
     "OPEN_FILE_TARGET",
     "default_runner",
     "raise_open_file_limit",
@@ -80,6 +83,22 @@ _CONFIG_KEY_PASS = "password"
 
 class SldlError(RuntimeError):
     """Raised when the sldl binary cannot be provisioned or a sync fails fatally."""
+
+
+class SoulseekLoginError(SldlError):
+    """Soulseek rejected the stored username or password."""
+
+    def __init__(self) -> None:
+        super().__init__("Soulseek didn't accept your username or password.")
+
+
+# Soulseek.NET reports a refused login as LoginRejectedException with a reason
+# such as INVALIDPASS. Not confirmed against a live failure (see commit message).
+LOGIN_FAILURE_MARKERS: tuple[str, ...] = (
+    "LoginRejectedException",
+    "INVALIDPASS",
+    "INVALIDUSERNAME",
+)
 
 
 # --- Platform detection + asset URL -------------------------------------
@@ -520,12 +539,27 @@ def default_runner(argv: list[str], *, cwd: Path | None = None) -> int:
     """Default sockseek runner. Inherits the ambient environment, with the
     open-file limit raised first (see :data:`OPEN_FILE_TARGET`)."""
     raise_open_file_limit()
-    completed = subprocess.run(  # noqa: S603 - argv is built from config, not a shell
+    login_failed = False
+    proc = subprocess.Popen(  # noqa: S603 - argv is built from config, not a shell
         argv,
         cwd=cwd,
-        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
     )
-    return completed.returncode
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        if any(marker in line for marker in LOGIN_FAILURE_MARKERS):
+            login_failed = True
+    returncode = proc.wait()
+    if login_failed:
+        raise SoulseekLoginError
+    return returncode
 
 
 def download_wanted(

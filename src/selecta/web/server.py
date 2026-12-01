@@ -17,8 +17,10 @@ import os
 import queue as _queue
 import re
 import secrets
+import subprocess
+import sys
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,7 +28,13 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlparse
 
 from selecta import APP_NAME, __version__
-from selecta.config import AppPaths, load_secrets, load_watchlist, make_private
+from selecta.config import (
+    AppPaths,
+    load_secrets,
+    load_settings,
+    load_watchlist,
+    make_private,
+)
 from selecta.db import Database, TrackStatus
 from selecta.setup_flow import PostStatus, spotify_token_status
 from selecta.spotify_auth import run_auth_flow
@@ -37,7 +45,15 @@ if TYPE_CHECKING:
     from selecta.config import Secrets
     from selecta.spotify import SpotifyAPI
 
-__all__ = ["WebApp", "build_status", "load_or_create_token", "make_server", "new_token"]
+__all__ = [
+    "WebApp",
+    "build_status",
+    "load_or_create_token",
+    "make_server",
+    "new_token",
+    "open_folder",
+    "plain_summary",
+]
 
 _STATIC_DIR = Path(__file__).parent / "static"
 _STATIC = _STATIC_DIR / "index.html"
@@ -120,11 +136,33 @@ def load_or_create_token(paths: AppPaths) -> str:
     return token
 
 
+def plain_summary(counts: Mapping[str, int]) -> str:
+    """One human sentence for the dashboard header."""
+    ready = counts.get(TrackStatus.READY.value, 0)
+    looking = counts.get(TrackStatus.WANTED.value, 0)
+    parts = []
+    if ready:
+        parts.append(f"{ready} {'song' if ready == 1 else 'songs'} ready")
+    if looking:
+        parts.append(f"{looking} still looking")
+    return " · ".join(parts) or "No songs yet"
+
+
+def open_folder(path: Path, *, opener: Callable[[list[str]], object] | None = None) -> None:
+    """Show ``path`` in the system file manager."""
+    if opener is None and sys.platform == "win32":
+        os.startfile(path)  # type: ignore[attr-defined,unused-ignore]  # noqa: S606
+        return
+    command = ["open" if sys.platform == "darwin" else "xdg-open", str(path)]
+    (opener or subprocess.Popen)(command)
+
+
 def build_status(db: Database) -> dict[str, Any]:
     """Everything the status panel shows. Pure serialisation of existing reads."""
     last = db.last_sync_run()
     return {
         "tracks": db.status_counts(),
+        "summary": plain_summary(db.status_counts()),
         "missed": len(db.missed_tracks()),
         "stale_memberships": len(db.stale_memberships()),
         "last_sync": None if last is None else last.started_at,
@@ -292,6 +330,12 @@ class WebApp:
             except AlreadyRunning as exc:
                 return _json(409, {"error": str(exc)})
             return _json(202, {"step": step})
+
+        if method == "POST" and route == "/api/open-folder":
+            folder = load_settings(self.paths.config_dir, env={}).library.path.expanduser()
+            folder.mkdir(parents=True, exist_ok=True)
+            open_folder(folder)
+            return _json(200, {"path": str(folder)})
 
         if method == "POST" and route == "/api/watchlist":
             try:

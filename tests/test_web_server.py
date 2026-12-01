@@ -12,7 +12,13 @@ import pytest
 from selecta import APP_NAME, __version__
 from selecta.config import AppPaths
 from selecta.db import Database
-from selecta.web.server import WebApp, build_status, load_or_create_token
+from selecta.web.server import (
+    WebApp,
+    build_status,
+    load_or_create_token,
+    open_folder,
+    plain_summary,
+)
 
 TOKEN = "test-token"
 
@@ -362,3 +368,64 @@ def test_setup_page_hidden_attribute_wins_over_button_display() -> None:
     static = Path(__file__).parent.parent / "src" / "selecta" / "web" / "static"
     html = (static / "setup.html").read_text(encoding="utf-8")
     assert re.search(r"\[hidden\]\s*\{\s*display:\s*none\s*!important", html)
+
+
+@pytest.mark.parametrize(
+    "counts, text",
+    [
+        ({"ready": 312, "wanted": 4}, "312 songs ready · 4 still looking"),
+        ({"ready": 1}, "1 song ready"),
+        ({}, "No songs yet"),
+    ],
+)
+def test_plain_summary(counts: dict[str, int], text: str) -> None:
+    assert plain_summary(counts) == text
+
+
+def test_status_carries_the_plain_summary(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    status, payload = _get(app, "/api/status")
+    assert status == 200
+    assert payload["summary"] == "No songs yet"  # type: ignore[index]
+
+
+def test_open_folder_hands_the_path_to_the_opener(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+    open_folder(tmp_path, opener=calls.append)
+    assert len(calls) == 1
+    assert calls[0][-1] == str(tmp_path)
+
+
+def test_open_folder_endpoint_opens_the_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import selecta.web.server as server
+
+    opened: list[Path] = []
+    monkeypatch.setattr(server, "open_folder", lambda p, **_k: opened.append(p))
+    status, _payload = _post(_app(tmp_path), "/api/open-folder", {})
+    assert status == 200
+    assert opened == [tmp_path / "lib"]
+
+
+def test_open_folder_endpoint_needs_the_token(tmp_path: Path) -> None:
+    status, _payload = _post(_app(tmp_path), "/api/open-folder", {}, token="nope")
+    assert status == 403
+
+
+def test_a_login_failure_shows_in_status_and_links_to_setup(tmp_path: Path) -> None:
+    from selecta.sync import SoulseekLoginError
+    from selecta.web.runner import JobRunner
+
+    def boom(_step: str) -> None:
+        raise SoulseekLoginError()
+
+    app = _app(tmp_path)
+    app.runner = JobRunner(app.paths, boom)
+    app.runner.start("run")
+    app.runner.wait(5)
+    state = app.runner.state()
+    assert state.status == "failed"
+    assert state.error == "Soulseek didn't accept your username or password."
+    static = Path(__file__).parent.parent / "src" / "selecta" / "web" / "static"
+    assert "/setup?step=soulseek" in (static / "index.html").read_text(encoding="utf-8")
