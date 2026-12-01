@@ -498,3 +498,10 @@ def test_zip_entries_are_unix_regular_files(zips: dict[str, Path]) -> None:
         for info in _members(path).values():
             assert info.create_system == 3
             assert stat.S_ISREG(info.external_attr >> 16)
+
+
+def test_release_workflow_pins_the_uv_the_zips_ship():
+    """The CI uv must be the one build_release.py checks for, or the build aborts."""
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    pinned = re.findall(r'^\s*version:\s*"([^"]+)"', workflow, re.MULTILINE)
+    assert pinned == [_load_build_release().UV_VERSION]
