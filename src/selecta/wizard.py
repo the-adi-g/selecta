@@ -12,7 +12,7 @@ import yaml
 from selecta import APP_NAME
 from selecta.config import AppPaths, AudioFormat, ScheduleMode, Settings, make_private
 
-__all__ = ["WizardIO", "run_wizard", "write_env"]
+__all__ = ["WizardIO", "run_wizard", "write_env", "write_settings"]
 
 # The accepted answers, read straight off the config Literals so the wizard can
 # never drift from what Settings will validate.
@@ -86,7 +86,7 @@ def run_wizard(paths: AppPaths, io: WizardIO) -> Settings:
             "schedule": {"mode": schedule_mode},
         }
     )
-    _write_settings(paths.settings_file, settings)
+    write_settings(paths.settings_file, settings)
     _write_empty_watchlist(paths.watchlist_file)
 
     io.say(
@@ -125,7 +125,7 @@ def _yaml_scalar(value: object) -> str:
     return yaml.safe_dump(value, default_flow_style=True).strip().removesuffix("...").strip()
 
 
-def _write_settings(path: Path, s: Settings) -> None:
+def write_settings(path: Path, s: Settings) -> None:
     """Write a self-documenting settings.yaml with the user's chosen values."""
     env_prefix = APP_NAME.upper()
     text = f"""\
