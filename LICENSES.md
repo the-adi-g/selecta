@@ -24,8 +24,8 @@ license, and how it is consumed. The distinction that matters for copyleft:
 | spotipy | MIT | Imported — optional Spotify playlist reading (`[spotify]`). |
 | soundfile | BSD-3-Clause | Dev/test only — synthetic clip generation. |
 
-mutagen is GPL but is itself MIT-incompatible only by linking; it is GPL-2.0+ and
-compatible with our AGPL-3.0 (GPLv2-or-later → GPLv3 family). Confirm at release.
+mutagen is imported, so its license reaches our code — that's fine: it is
+GPL-2.0-**or-later**, and GPLv3 explicitly permits combining with AGPL-3.0.
 
 ## Subprocess tools (aggregation — copyleft does NOT reach our code)
 
