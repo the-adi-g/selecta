@@ -51,8 +51,10 @@ START IT ON WINDOWS
 1. Right-click the zip you downloaded and choose "Extract All". It won't work
    from inside the zip.
 2. Double-click "Start @APP_NAME@.bat" in the extracted folder.
-3. If a blue "Windows protected your PC" box appears, click "More info", then
-   "Run anyway".
+3. The first time, Windows may show one or both of these warnings:
+   - A blue "Windows protected your PC" box: click "More info", then
+     "Run anyway".
+   - An "Open File - Security Warning" box: click "Run".
 4. A black window opens. The first time, setting up takes a few minutes, then
    your browser opens the setup screens.
 
@@ -65,8 +67,12 @@ NEXT TIME
 Double-click the Start file again. It skips the setup and opens @APP_NAME@ in
 your browser. If @APP_NAME@ is already running, it just opens the browser.
 
-To update, download the new zip, unzip it, and double-click Start. Your
-settings and your music are kept.
+To update:
+1. Close the old @APP_NAME@ window first. (Otherwise Windows can't replace
+   the program, and a Mac just reopens the old version.)
+2. Download the new zip, unzip it into a new folder, and double-click Start
+   in that folder.
+Your settings and your music are kept.
 
 If something goes wrong, the window says so and stays open. Send a screenshot
 of it to whoever gave you @APP_NAME@.
@@ -75,10 +81,15 @@ of it to whoever gave you @APP_NAME@.
 UNINSTALL
 
 1. Close the @APP_NAME@ window.
-2. Remove the program.
-   Mac: open Terminal and paste this line, then press Return:
+2. Remove the program by running: uv tool uninstall @APP_NAME@
+   Mac: open Terminal (Applications > Utilities > Terminal), paste this line
+   and press Return:
+       uv tool uninstall @APP_NAME@
+   If Terminal says "command not found: uv", paste this one instead:
        ~/.local/bin/uv tool uninstall @APP_NAME@
-   Windows: press Windows+R, paste this line, then press Enter:
+   Windows: press Windows+R, paste this line and press Enter:
+       cmd /k uv tool uninstall @APP_NAME@
+   If it says uv "is not recognized", use this one instead:
        cmd /k "%USERPROFILE%\.local\bin\uv.exe" tool uninstall @APP_NAME@
 3. Delete its settings and data. This also deletes your saved Spotify and
    Soulseek logins.
@@ -91,6 +102,10 @@ UNINSTALL
 
 Your music folder is never deleted. Keep it, or delete it yourself.
 
-uv, the helper the Start file installed, stays in ~/.local/bin on a Mac, or
-%USERPROFILE%\.local\bin on Windows. Other programs may use it too; delete it
-only if you know nothing else does.
+For a full cleanup, also remove what uv downloaded, the same way as step 2
+(with "uv" replaced by the longer path if you needed it there):
+       uv python uninstall --all
+       uv cache clean
+Then delete uv itself: the files uv and uvx in ~/.local/bin on a Mac, or
+uv.exe, uvx.exe and uvw.exe in %USERPROFILE%\.local\bin on Windows. Other
+programs may use uv too; skip this part if you're not sure nothing else does.

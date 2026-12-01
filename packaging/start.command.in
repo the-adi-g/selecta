@@ -16,6 +16,12 @@ press_any_key() {
 }
 
 fail() {
+  # With set -E this trap also runs inside $(...), where its message would be
+  # captured and its key wait invisible. Just fail the subshell there; the
+  # failed substitution then brings the main script here.
+  if [ "${BASH_SUBSHELL:-0}" -gt 0 ]; then
+    exit 1
+  fi
   trap - ERR
   echo
   echo "Something went wrong setting up @APP_NAME@. Send a screenshot of this window to whoever gave you @APP_NAME@."
@@ -24,23 +30,32 @@ fail() {
 }
 trap fail ERR
 
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || fail
 
-if [ ! -f app/constraints.txt ]; then
+shopt -s nullglob
+wheels=(app/*.whl)
+shopt -u nullglob
+if [ ! -f app/constraints.txt ] || [ "${#wheels[@]}" -ne 1 ]; then
   trap - ERR
-  echo "The app folder is missing. Unzip the whole @APP_NAME@ zip first, then double-click \"Start @APP_NAME@.command\" in the unzipped folder."
+  echo "The app folder is missing or mixed up. Unzip the whole @APP_NAME@ zip into a new folder, then double-click \"Start @APP_NAME@.command\" in that folder."
   press_any_key
   exit 1
 fi
 
-# Prints the path of uv if it is installed, nothing otherwise.
+# Prints the path of uv if it is installed, nothing otherwise. The places after
+# PATH are where uv's installer puts it, in the installer's own order.
 find_uv() {
   if command -v uv >/dev/null 2>&1; then
     command -v uv
     return 0
   fi
   local dir
-  for dir in "${XDG_BIN_HOME:-}" "$HOME/.local/bin" "$HOME/.cargo/bin"; do
+  local data_bin=""
+  if [ -n "${XDG_DATA_HOME:-}" ]; then
+    data_bin="$XDG_DATA_HOME/../bin"
+  fi
+  for dir in "${UV_INSTALL_DIR:-}" "${XDG_BIN_HOME:-}" "$data_bin" \
+      "$HOME/.local/bin" "$HOME/.cargo/bin"; do
     if [ -n "$dir" ] && [ -x "$dir/uv" ]; then
       echo "$dir/uv"
       return 0
@@ -49,15 +64,15 @@ find_uv() {
   return 0
 }
 
-UV="$(find_uv)"
+UV="$(find_uv)" || fail
 if [ -z "$UV" ]; then
   echo "Installing uv, a small helper @APP_NAME@ needs. This happens only once..."
   curl -LsSf "https://astral.sh/uv/@UV_VERSION@/install.sh" | env UV_NO_MODIFY_PATH=1 sh
-  UV="$(find_uv)"
-  [ -n "$UV" ]
+  UV="$(find_uv)" || fail
+  [ -n "$UV" ] || fail
 fi
 
-BIN_DIR="$("$UV" tool dir --bin)"
+BIN_DIR="$("$UV" tool dir --bin)" || fail
 APP="$BIN_DIR/@APP_NAME@"
 
 # `uv tool list` prints "<name> v<version>" for each installed tool.
@@ -70,8 +85,8 @@ if installed && [ -x "$APP" ]; then
   :
 else
   echo "Setting up @APP_NAME@ @VERSION@. The first time this takes a few minutes..."
-  "$UV" tool install --quiet --force --python 3.12 -c app/constraints.txt app/*.whl
-  [ -x "$APP" ]
+  "$UV" tool install --quiet --force --python 3.12 -c app/constraints.txt "${wheels[0]}"
+  [ -x "$APP" ] || fail
 fi
 
 trap - ERR

@@ -162,6 +162,7 @@ def test_bat_pauses_on_every_failure_path(zips: dict[str, Path]) -> None:
                if (m := re.search(r"\bgoto :?(\w+)", line, re.IGNORECASE))}
     labels = {line[1:].strip().lower(): i for i, line in enumerate(lines)
               if line.startswith(":") and not line.startswith("::")}
+    targets.discard("eof")  # `goto :eof` returns from a `call :subroutine`
     assert targets <= set(labels), targets - set(labels)
     failures = {t for t in targets if t not in {"have_uv", "install", "run"}}
     assert failures, "expected failure labels"
@@ -169,6 +170,26 @@ def test_bat_pauses_on_every_failure_path(zips: dict[str, Path]) -> None:
         tail = [line.strip().lower() for line in lines[labels[label] + 1:]]
         end = next(i for i, line in enumerate(tail) if line.startswith("exit /b"))
         assert "pause" in tail[:end], label
+
+
+def test_bat_refuses_anything_but_exactly_one_wheel(zips: dict[str, Path]) -> None:
+    text = _read(zips["windows"], f"{APP_NAME}/{BAT}").decode()
+    assert "set /a WHEELS+=1" in text
+    assert 'if not "%WHEELS%"=="1" goto not_extracted' in text
+
+
+def test_bat_looks_for_uv_where_its_installer_may_have_put_it(zips: dict[str, Path]) -> None:
+    text = _read(zips["windows"], f"{APP_NAME}/{BAT}").decode()
+    for place in ("%UV_INSTALL_DIR%\\uv.exe", "%XDG_BIN_HOME%\\uv.exe",
+                  "%USERPROFILE%\\.local\\bin\\uv.exe"):
+        assert place in text, place
+
+
+def test_readme_covers_updating_and_both_windows_warnings(zips: dict[str, Path]) -> None:
+    text = _read(zips["mac"], f"{APP_NAME}/READ ME FIRST.txt").decode()
+    for needle in ("Windows protected your PC", "Security Warning", "uv cache clean",
+                   "uv python uninstall --all", f"Close the old {APP_NAME} window"):
+        assert needle in text, needle
 
 
 def test_build_refuses_a_wheel_of_another_version(tmp_path: Path) -> None:
@@ -196,7 +217,9 @@ case "$1 $2" in
   "tool list")
     if [ -n "${FAKE_INSTALLED:-}" ]; then printf '%s\\n- @APP@\\n' "$FAKE_INSTALLED"; fi
     exit 0 ;;
-  "tool dir") echo "$HOME/.local/bin"; exit 0 ;;
+  "tool dir")
+    if [ -n "${FAKE_DIR_FAILS:-}" ]; then echo "error: broken tool dir" >&2; exit 2; fi
+    echo "$HOME/.local/bin"; exit 0 ;;
   "tool install")
     if [ -n "${FAKE_INSTALL_FAILS:-}" ]; then echo "error: no network" >&2; exit 2; fi
     app="$HOME/.local/bin/@APP@"
@@ -221,6 +244,37 @@ EOF
 """
 
 
+def _run_pressing_one_key(
+    argv: list[str], env: dict[str, str], cwd: Path, out: Path
+) -> tuple[int, str]:
+    """Run like a person would: one key press is available, and stdin stays open.
+
+    A second wait for a key, or a wait nobody can see, then hangs, and the
+    timeout turns that hang into a test failure.
+    """
+    with out.open("w") as sink:
+        proc = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE,
+                                stdout=sink, stderr=subprocess.STDOUT)
+        assert proc.stdin is not None
+        proc.stdin.write(b"x")
+        proc.stdin.flush()
+        try:
+            code = proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            pytest.fail(f"launcher hung waiting for a key:\n{out.read_text()}")
+        finally:
+            proc.stdin.close()
+    return code, out.read_text()
+
+
+# Everything the launcher, the fakes and the fake installer call. PATH holds
+# only links to these, so a real uv (say /usr/bin/uv) can never be reached.
+_TOOLS = ("dirname", "awk", "env", "sh", "mkdir", "cp", "chmod", "cat")
+_SYSTEM_PATH = "/usr/bin:/bin"
+
+
 class Launch:
     """An unzipped mac release in a hostile path, plus a sandboxed HOME."""
 
@@ -238,22 +292,35 @@ class Launch:
         curl = self.fakebin / "curl"
         curl.write_text(FAKE_CURL)
         curl.chmod(0o755)
+        for tool in _TOOLS:
+            found = shutil.which(tool, path=_SYSTEM_PATH)
+            if found is None:
+                pytest.skip(f"needs {tool}")
+            (self.fakebin / tool).symlink_to(found)
 
     def put_uv_on_path(self) -> None:
         shutil.copy(self.uv_source, self.fakebin / "uv")
 
-    def run(self, **env: str) -> subprocess.CompletedProcess[str]:
-        full_env = {
-            "PATH": f"{self.fakebin}:/usr/bin:/bin",
+    def _env(self, env: dict[str, str]) -> dict[str, str]:
+        return {
+            "PATH": str(self.fakebin),
             "HOME": str(self.home),
             "FAKE_LOG": str(self.log),
             "FAKE_UV_SOURCE": str(self.uv_source),
             **env,
         }
+
+    def run(self, **env: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [str(self.folder / COMMAND)],  # run directly: the exec bit must survive
-            env=full_env, cwd=self.home, stdin=subprocess.DEVNULL,
+            env=self._env(env), cwd=self.home, stdin=subprocess.DEVNULL,
             capture_output=True, text=True, timeout=60,
+        )
+
+    def run_pressing_one_key(self, **env: str) -> tuple[int, str]:
+        return _run_pressing_one_key(
+            [str(self.folder / COMMAND)], self._env(env), self.home,
+            self.home.parent / "stdout.txt",
         )
 
     def calls(self) -> list[str]:
@@ -322,6 +389,72 @@ def test_failed_setup_says_so_plainly_and_waits(launch: Launch) -> None:
         f"to whoever gave you {APP_NAME}." in result.stdout
     )
     assert "Press any key" in result.stdout
+
+
+@posix_only
+def test_failure_inside_a_command_substitution_shows_once_and_does_not_hang(
+    launch: Launch,
+) -> None:
+    launch.put_uv_on_path()
+    code, output = launch.run_pressing_one_key(FAKE_DIR_FAILS="1")
+    assert code != 0
+    assert output.count("Something went wrong setting up") == 1, output
+    assert output.count("Press any key") == 1, output
+    assert "started" not in output
+
+
+@posix_only
+def test_error_handler_inside_a_subshell_leaves_the_message_to_the_script(
+    zips: dict[str, Path], tmp_path: Path
+) -> None:
+    """With ``set -E`` the ERR trap also runs inside ``$(...)``: its message would
+    be captured, invisible, and it would eat the key press meant for the visible
+    one. Probe the launcher's own error handling with a step that fails there."""
+    text = _read(zips["mac"], f"{APP_NAME}/{COMMAND}").decode()
+    marker = "trap fail ERR\n"
+    probe = tmp_path / "probe.sh"
+    probe.write_text(
+        text[: text.index(marker) + len(marker)]
+        + 'step() { false; echo output; }\nresult="$(step)"\necho "reached $result"\n'
+    )
+    code, output = _run_pressing_one_key(
+        ["/bin/bash", str(probe)], {"PATH": _SYSTEM_PATH}, tmp_path, tmp_path / "out.txt"
+    )
+    assert code != 0
+    assert output.count("Something went wrong setting up") == 1, output
+    assert output.count("Press any key") == 1, output
+    assert "reached" not in output
+
+
+@posix_only
+@pytest.mark.parametrize("wheels", [0, 2])
+def test_not_exactly_one_wheel_asks_for_a_fresh_unzip(launch: Launch, wheels: int) -> None:
+    launch.put_uv_on_path()
+    app_dir = launch.folder / "app"
+    (app_dir / WHEEL_NAME).unlink()
+    for n in range(wheels):
+        (app_dir / f"{APP_NAME}-{n}.0.0-py3-none-any.whl").write_bytes(b"x")
+    result = launch.run()
+    assert result.returncode != 0
+    assert "unzip" in result.stdout.lower()
+    assert "Press any key" in result.stdout
+    assert not [c for c in launch.calls() if c.startswith("tool install")]
+
+
+@posix_only
+@pytest.mark.parametrize("where", ["UV_INSTALL_DIR", "XDG_BIN_HOME", "XDG_DATA_HOME"])
+def test_uv_is_found_where_its_installer_may_have_put_it(
+    launch: Launch, tmp_path: Path, where: str
+) -> None:
+    custom = tmp_path / "custom"
+    bin_dir = custom.parent / "bin" if where == "XDG_DATA_HOME" else custom
+    custom.mkdir()
+    bin_dir.mkdir(exist_ok=True)
+    shutil.copy(launch.uv_source, bin_dir / "uv")
+    result = launch.run(**{where: str(custom)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "started app" in result.stdout
+    assert not [c for c in launch.calls() if c.startswith("curl")]
 
 
 @posix_only

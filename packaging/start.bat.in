@@ -17,13 +17,11 @@ if errorlevel 1 goto fail
 
 if not exist "app\constraints.txt" goto not_extracted
 set "WHEEL="
-for %%W in ("app\*.whl") do set "WHEEL=%%~fW"
-if not defined WHEEL goto not_extracted
+set "WHEELS=0"
+for %%W in ("app\*.whl") do set "WHEEL=%%~fW" & set /a WHEELS+=1 >nul
+if not "%WHEELS%"=="1" goto not_extracted
 
-set "UV="
-for %%U in (uv.exe) do set "UV=%%~$PATH:U"
-if defined UV goto have_uv
-if exist "%USERPROFILE%\.local\bin\uv.exe" set "UV=%USERPROFILE%\.local\bin\uv.exe"
+call :find_uv
 if defined UV goto have_uv
 
 echo Installing uv, a small helper @APP_NAME@ needs. This happens only once...
@@ -31,8 +29,8 @@ set "UV_NO_MODIFY_PATH=1"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/@UV_VERSION@/install.ps1 | iex"
 if errorlevel 1 goto fail
 set "UV_NO_MODIFY_PATH="
-set "UV=%USERPROFILE%\.local\bin\uv.exe"
-if not exist "%UV%" goto fail
+call :find_uv
+if not defined UV goto fail
 
 :have_uv
 set "BIN_DIR="
@@ -63,7 +61,7 @@ pause
 exit /b 1
 
 :not_extracted
-echo The app folder is missing. Right-click the @APP_NAME@ zip, choose "Extract All", then double-click "Start @APP_NAME@.bat" in the extracted folder.
+echo The app folder is missing or mixed up. Right-click the @APP_NAME@ zip, choose "Extract All" into a new folder, then double-click "Start @APP_NAME@.bat" in that folder.
 pause
 exit /b 1
 
@@ -72,3 +70,16 @@ echo.
 echo Something went wrong setting up @APP_NAME@. Send a screenshot of this window to whoever gave you @APP_NAME@.
 pause
 exit /b 1
+
+rem Sets UV to the path of uv.exe if it is installed. The places after PATH are
+rem where uv's installer puts it, in the installer's own order.
+:find_uv
+set "UV="
+for %%U in (uv.exe) do set "UV=%%~$PATH:U"
+if defined UV goto :eof
+if defined UV_INSTALL_DIR if exist "%UV_INSTALL_DIR%\uv.exe" set "UV=%UV_INSTALL_DIR%\uv.exe"
+if defined UV goto :eof
+if defined XDG_BIN_HOME if exist "%XDG_BIN_HOME%\uv.exe" set "UV=%XDG_BIN_HOME%\uv.exe"
+if defined UV goto :eof
+if exist "%USERPROFILE%\.local\bin\uv.exe" set "UV=%USERPROFILE%\.local\bin\uv.exe"
+goto :eof

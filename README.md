@@ -4,7 +4,7 @@
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
-![Platform: Linux | macOS](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey.svg)
+![Platform: Linux | macOS | Windows](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg)
 
 `selecta` is a command-line tool that uses your Spotify playlists as the
 tracklist for a folder of local files — the kind DJs and offline listeners
@@ -35,13 +35,15 @@ selecta reads playlists with) and about 15 minutes once.
 2. Double-click **`Start selecta.command`** (Mac) or **`Start selecta.bat`**
    (Windows). The first time, your computer warns about a file from the
    internet. Mac: click **Done**, then **System Settings → Privacy & Security
-   → Open Anyway**. Windows: **More info → Run anyway**.
+   → Open Anyway**. Windows: **More info → Run anyway** (and **Run** if an
+   "Open File" box asks too).
 3. The first start sets everything up (a few minutes), then your browser opens
    the setup screens. Follow them; keep the small window open while you use it.
 
 Next time, double-click the same file: it skips the setup and opens the
-dashboard. `READ ME FIRST.txt` in the zip has the details, including how to
-uninstall.
+dashboard. To update, close the old window, then unzip the new release and
+double-click its Start file. `READ ME FIRST.txt` in the zip has the details,
+including how to uninstall.
 
 ## Features
 
@@ -83,7 +85,7 @@ watched Spotify playlists ──► [ poll ]  Spotify API: id, ISRC, artists, ti
 
 Configuration is layered: built-in defaults → `settings.yaml` / `watchlist.yaml`
 → `.env` secrets → raw `sockseek` passthrough (`sync.extra_args`).
-**Linux-first, macOS supported.**
+**Linux, macOS and Windows.**
 
 ## Before you start
 

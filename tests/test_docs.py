@@ -55,6 +55,7 @@ def test_readme_points_non_coders_at_the_release_zips() -> None:
     assert "https://github.com/the-adi-g/selecta/releases/latest" in text
     # Near the top: before the feature list a newcomer would scroll past.
     assert text.index("Not a coder? Start here") < text.index("## Features")
+    assert "platform-Linux%20%7C%20macOS%20%7C%20Windows" in text  # the badge
 
 
 def test_licenses_file_records_uv_as_fetched_not_bundled() -> None:
