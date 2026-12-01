@@ -12,7 +12,6 @@ import os
 import stat
 import tarfile
 import zipfile
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -490,6 +489,25 @@ def test_open_file_limit_failure_is_tolerated() -> None:
     assert _raise(limits) == 256
 
 
+def test_default_runner_passes_carriage_returns_through(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """sockseek redraws its progress line with a bare \\r; turning that into a
+    newline would print every redraw on a line of its own. A local child
+    process, not a fake: the text-mode translation lives in the real pipe."""
+    import sys
+
+    import selecta.sync as sync_mod
+
+    monkeypatch.setattr(sync_mod, "raise_open_file_limit", lambda *a, **k: None)
+    script = (
+        "import sys; out = sys.stdout.buffer; "
+        "out.write(b'10%\\r'); out.flush(); out.write(b'100%\\r\\ndone \\xe2\\x9c\\x93\\n')"
+    )
+    assert sync_mod.default_runner([sys.executable, "-c", script]) == 0
+    assert capsys.readouterr().out == "10%\r100%\r\ndone \u2713\n"
+
+
 def test_default_runner_raises_the_limit_before_starting_sockseek(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -503,7 +521,7 @@ def test_default_runner_raises_the_limit_before_starting_sockseek(
     class _Proc:
         def __init__(self, *_a: object, **_k: object) -> None:
             order.append("run")
-            self.stdout = iter(["hello\n"])
+            self.stdout = _Pipe([b"hello\n"])
 
         def wait(self) -> int:
             return 0
@@ -513,19 +531,38 @@ def test_default_runner_raises_the_limit_before_starting_sockseek(
     assert order == ["limit", "run"]
 
 
+class _Pipe:
+    """A child's raw stdout: each read returns the next chunk, b"" once drained."""
+
+    def __init__(self, chunks: list[bytes | BaseException], events: list[str] | None = None):
+        self._chunks = list(chunks)
+        self._events = events
+
+    def read(self, _size: int = -1) -> bytes:
+        if not self._chunks:
+            return b""
+        if self._events is not None:
+            self._events.append("read")
+        chunk = self._chunks.pop(0)
+        if isinstance(chunk, BaseException):
+            raise chunk
+        return chunk
+
+
 def _fake_popen(monkeypatch: pytest.MonkeyPatch, lines: list[str], rc: int) -> list[str]:
+    return _fake_popen_bytes(monkeypatch, [line.encode() for line in lines], rc)
+
+
+def _fake_popen_bytes(
+    monkeypatch: pytest.MonkeyPatch, chunks: list[bytes], rc: int
+) -> list[str]:
     import subprocess
 
     events: list[str] = []
 
     class _Proc:
         def __init__(self, *_a: object, **_k: object) -> None:
-            def gen() -> Iterator[str]:
-                for line in lines:
-                    events.append("read")
-                    yield line
-
-            self.stdout = gen()
+            self.stdout = _Pipe(list(chunks), events)
 
         def wait(self) -> int:
             events.append("wait")
@@ -559,6 +596,28 @@ def test_default_runner_raises_on_a_login_failure_after_exit(
     assert str(info.value) == "Soulseek didn't accept your username or password."
     assert events == ["read", "read", "read", "wait"]
     assert "more" in capsys.readouterr().out
+
+
+def test_a_marker_split_across_reads_is_still_seen(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import selecta.sync as sync_mod
+
+    marker = sync_mod.LOGIN_FAILURE_MARKERS[0].encode()
+    _fake_popen_bytes(
+        monkeypatch, [b"progress 1%\rLogin: " + marker[:5], marker[5:] + b" \xff\n"], 1
+    )
+    with pytest.raises(sync_mod.SoulseekLoginError):
+        sync_mod.default_runner(["sockseek"])
+    assert capsys.readouterr().out == f"progress 1%\rLogin: {marker.decode()} \ufffd\n"
+
+
+def test_a_marker_on_an_unterminated_last_line_is_seen(monkeypatch: pytest.MonkeyPatch) -> None:
+    import selecta.sync as sync_mod
+
+    _fake_popen(monkeypatch, [sync_mod.LOGIN_FAILURE_MARKERS[1]], 1)
+    with pytest.raises(sync_mod.SoulseekLoginError):
+        sync_mod.default_runner(["sockseek"])
 
 
 def test_a_marker_line_in_a_successful_run_keeps_the_result(
@@ -600,11 +659,7 @@ def test_default_runner_kills_and_reaps_the_child_on_error(
 
     class _Proc:
         def __init__(self, *_a: object, **_k: object) -> None:
-            def gen() -> Iterator[str]:
-                yield "x\n"
-                raise KeyboardInterrupt
-
-            self.stdout = gen()
+            self.stdout = _Pipe([b"x\n", KeyboardInterrupt()])
 
         def kill(self) -> None:
             events.append("kill")

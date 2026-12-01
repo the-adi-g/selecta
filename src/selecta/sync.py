@@ -11,11 +11,13 @@ that asked for it.
 
 from __future__ import annotations
 
+import codecs
 import csv
 import io
 import logging
 import os
 import platform
+import re
 import subprocess
 import sys
 import tarfile
@@ -535,9 +537,27 @@ def raise_open_file_limit(
     return soft
 
 
+# Line endings sockseek uses: \n, \r\n, and a bare \r for progress redraws.
+_LINE_END = re.compile(r"\r\n|\r|\n")
+_READ_CHUNK = 64 * 1024
+
+
+def _echo(text: str) -> None:
+    try:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except (OSError, UnicodeError, AttributeError):
+        pass  # no console, or it can't show this text: keep draining
+
+
 def default_runner(argv: list[str], *, cwd: Path | None = None) -> int:
     """Default sockseek runner. Inherits the ambient environment, with the
-    open-file limit raised first (see :data:`OPEN_FILE_TARGET`)."""
+    open-file limit raised first (see :data:`OPEN_FILE_TARGET`).
+
+    Output is echoed exactly as received, a chunk at a time, so a bare \\r
+    still redraws sockseek's progress line in place; complete lines are
+    scanned for :data:`LOGIN_FAILURE_MARKERS`.
+    """
     raise_open_file_limit()
     login_failed = False
     proc = subprocess.Popen(  # noqa: S603 - argv is built from config, not a shell
@@ -545,21 +565,24 @@ def default_runner(argv: list[str], *, cwd: Path | None = None) -> int:
         cwd=cwd,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        bufsize=1,
+        bufsize=0,  # unbuffered: each read returns what the child has written so far
     )
     assert proc.stdout is not None
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    partial = ""
     try:
-        for line in proc.stdout:
-            try:
-                sys.stdout.write(line)
-                sys.stdout.flush()
-            except (OSError, UnicodeError, AttributeError):
-                pass  # no console, or it can't show this text: keep draining
-            if any(marker in line for marker in LOGIN_FAILURE_MARKERS):
-                login_failed = True
+        while True:
+            chunk = proc.stdout.read(_READ_CHUNK)
+            text = decoder.decode(chunk or b"", final=not chunk)
+            if text:
+                _echo(text)
+                *lines, partial = _LINE_END.split(partial + text)
+                if any(marker in line for line in lines for marker in LOGIN_FAILURE_MARKERS):
+                    login_failed = True
+            if not chunk:
+                break
+        if any(marker in partial for marker in LOGIN_FAILURE_MARKERS):
+            login_failed = True  # the last line had no line ending
         returncode = proc.wait()
     except BaseException:
         proc.kill()
