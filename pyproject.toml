@@ -7,7 +7,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "selecta"
-version = "0.4.0"
+version = "0.5.0"
 description = "Build a tidy, deduplicated local music library from your Spotify playlists."
 readme = "README.md"
 requires-python = ">=3.11"
