@@ -632,3 +632,15 @@ def test_binding_sets_the_port_the_host_check_expects(tmp_path: Path) -> None:
     finally:
         server.shutdown()  # type: ignore[attr-defined]
         server.server_close()  # type: ignore[attr-defined]
+
+
+def _setup_page() -> str:
+    static = Path(__file__).parent.parent / "src" / "selecta" / "web" / "static"
+    return (static / "setup.html").read_text(encoding="utf-8")
+
+
+def test_setup_page_drops_the_login_when_the_spotify_app_changes() -> None:
+    """The page can't be run here; check it acts on the API's login_required."""
+    html = _setup_page()
+    assert "if (r.login_required) loggedIn = false;" in html
+    assert "if (!loggedIn) resetLogin();" in html

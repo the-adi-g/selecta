@@ -276,3 +276,54 @@ def test_a_login_can_be_retried_after_an_error(app: WebApp) -> None:
     assert _call(app, "POST", "/api/setup/spotify-login")[0] == 200
     assert app.spotify_login.wait(timeout=5)
     assert app.spotify_login.state()["state"] == "ok"
+
+
+def test_a_new_spotify_app_asks_for_a_new_login(app: WebApp) -> None:
+    _with_spotify_app(app)
+    from selecta.wizard import write_env
+
+    write_env(app.paths.env_file, {"SPOTIFY_REFRESH_TOKEN": "old"})
+    same = {"client_id": "id", "client_secret": "s2"}
+    assert _call(app, "POST", "/api/setup/spotify-app", same) == (
+        200, {"ok": True, "login_required": False}
+    )
+    other = {"client_id": "other-id", "client_secret": "s"}
+    assert _call(app, "POST", "/api/setup/spotify-app", other) == (
+        200, {"ok": True, "login_required": True}
+    )
+    assert load_secrets(app.paths.env_file).spotify_refresh_token is None
+
+
+def test_a_login_waiting_for_the_old_app_is_not_rejoined_or_saved(app: WebApp) -> None:
+    _with_spotify_app(app)
+    releases = [threading.Event(), threading.Event()]
+    listeners: list[str] = []
+
+    def waiter(expected_state: str) -> tuple[str, str]:
+        listeners.append(expected_state)
+        assert releases[len(listeners) - 1].wait(timeout=5)
+        return "c0de", expected_state
+
+    app.auth_flow = partial(
+        run_auth_flow,
+        code_waiter=waiter,
+        exchanger=lambda _code, secrets: {"refresh_token": f"rt-{secrets.spotify_client_id}"},
+    )
+    first = _call(app, "POST", "/api/setup/spotify-login")
+    old_attempt = app.spotify_login._attempt
+    assert old_attempt is not None
+
+    new_app = {"client_id": "new-id", "client_secret": "s"}
+    assert _call(app, "POST", "/api/setup/spotify-app", new_app)[0] == 200
+    assert _call(app, "GET", "/api/setup/spotify-login", token=None)[1]["state"] == "idle"
+
+    second = _call(app, "POST", "/api/setup/spotify-login")
+    assert second[0] == 200 and second != first  # a fresh attempt, for the new app
+    assert len(listeners) == 2
+
+    releases[1].set()
+    assert app.spotify_login.wait(timeout=5)
+    releases[0].set()  # the old login finishes late
+    assert old_attempt.done.wait(timeout=5)
+    assert load_secrets(app.paths.env_file).spotify_refresh_token == "rt-new-id"
+    assert app.spotify_login.state()["state"] == "ok"

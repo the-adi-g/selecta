@@ -25,7 +25,7 @@ from selecta.db import Database, TrackStatus
 from selecta.sources import SourceError, add_source
 from selecta.spotify import SpotifyAPI, SpotifyError, is_playlist_ref
 from selecta.spotify_auth import REDIRECT_URI
-from selecta.wizard import write_env, write_settings
+from selecta.wizard import remove_env_keys, write_env, write_settings
 
 __all__ = [
     "SetupError",
@@ -40,6 +40,7 @@ __all__ = [
     "save_spotify_app",
     "setup_status",
     "spotify_token_status",
+    "store_spotify_app",
     "verify_spotify_app",
 ]
 
@@ -212,15 +213,33 @@ def verify_spotify_app(
 
 def save_spotify_app(
     paths: AppPaths, client_id: str, client_secret: str, *, post: PostStatus = spotify_token_status
-) -> None:
-    """Verify the pair with Spotify, then store it in .env."""
+) -> bool:
+    """Verify the pair with Spotify, then store it in .env.
+
+    Returns True when the user must log in to Spotify (again); see
+    :func:`store_spotify_app`.
+    """
     client_id, client_secret = client_id.strip(), client_secret.strip()
     verify_spotify_app(client_id, client_secret, post=post)
+    return store_spotify_app(paths, client_id, client_secret)
+
+
+def store_spotify_app(paths: AppPaths, client_id: str, client_secret: str) -> bool:
+    """Store an already verified pair in .env; True when a Spotify login is needed.
+
+    A login belongs to the app it was made with, so switching to another app
+    (a new Client ID) forgets the old login instead of letting setup skip it.
+    """
+    client_id, client_secret = client_id.strip(), client_secret.strip()
+    previous = load_secrets(paths.env_file).spotify_client_id
     paths.config_dir.mkdir(parents=True, exist_ok=True)
     write_env(
         paths.env_file,
         {"SPOTIFY_CLIENT_ID": client_id, "SPOTIFY_CLIENT_SECRET": client_secret},
     )
+    if previous != client_id:
+        remove_env_keys(paths.env_file, ["SPOTIFY_REFRESH_TOKEN"])
+    return not load_secrets(paths.env_file).spotify_refresh_token
 
 
 def explain_spotify_error(text: str) -> str:

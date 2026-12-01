@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import get_args
 
@@ -12,7 +12,7 @@ import yaml
 from selecta import APP_NAME
 from selecta.config import AppPaths, AudioFormat, ScheduleMode, Settings, make_private
 
-__all__ = ["WizardIO", "run_wizard", "write_env", "write_settings"]
+__all__ = ["WizardIO", "remove_env_keys", "run_wizard", "write_env", "write_settings"]
 
 # The accepted answers, read straight off the config Literals so the wizard can
 # never drift from what Settings will validate.
@@ -205,7 +205,21 @@ def write_env(path: Path, values: dict[str, str]) -> None:
     for key, value in values.items():
         if value or key not in existing:
             existing[key] = value
+    _save_env(path, existing)
+
+
+def remove_env_keys(path: Path, keys: Iterable[str]) -> None:
+    """Drop ``keys`` from .env, keeping every other line's value. A missing
+    file or key is not an error."""
+    drop = set(keys)
+    existing = _read_env(path)
+    remaining = {key: value for key, value in existing.items() if key not in drop}
+    if remaining != existing:
+        _save_env(path, remaining)
+
+
+def _save_env(path: Path, values: dict[str, str]) -> None:
     header = f"# {APP_NAME} secrets — never commit. Never pass these as CLI flags.\n"
-    body = "\n".join(f"{key}={_env_value(value)}" for key, value in existing.items())
+    body = "\n".join(f"{key}={_env_value(value)}" for key, value in values.items())
     path.write_text(header + body + "\n", encoding="utf-8")
     make_private(path)  # secrets must not be world-readable

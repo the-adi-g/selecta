@@ -146,6 +146,40 @@ def test_pasted_values_are_stripped(paths: AppPaths) -> None:
     assert secrets.spotify_client_secret == "secret" and secrets.spotify_client_id == "id"
 
 
+def _logged_in(paths: AppPaths, tmp_path: Path, client_id: str) -> None:
+    save_library(paths, tmp_path / "lib")
+    save_soulseek(paths, "me", "pw")
+    save_spotify_app(paths, client_id, "secret", post=lambda *a: 200)
+    write_env(paths.env_file, {"SPOTIFY_REFRESH_TOKEN": "tok"})
+    assert setup_status(paths).step == "playlist"
+
+
+def test_a_new_spotify_app_needs_a_new_login(paths: AppPaths, tmp_path: Path) -> None:
+    """The old login belongs to the old app: keeping it would let the user skip
+    logging in, and every later Spotify call would fail."""
+    _logged_in(paths, tmp_path, "old-id")
+    assert save_spotify_app(paths, "new-id", "secret2", post=lambda *a: 200) is True
+    secrets = load_secrets(paths.env_file)
+    assert secrets.spotify_client_id == "new-id"
+    assert secrets.spotify_refresh_token is None
+    assert "SPOTIFY_REFRESH_TOKEN" not in paths.env_file.read_text(encoding="utf-8")
+    assert secrets.slsk_user == "me"  # nothing else is touched
+    assert setup_status(paths).step == "spotify_login"
+    if os.name == "posix":
+        assert paths.env_file.stat().st_mode & 0o077 == 0
+
+
+def test_resaving_the_same_spotify_app_keeps_the_login(paths: AppPaths, tmp_path: Path) -> None:
+    _logged_in(paths, tmp_path, "same-id")
+    assert save_spotify_app(paths, " same-id ", "secret2", post=lambda *a: 200) is False
+    assert load_secrets(paths.env_file).spotify_refresh_token == "tok"
+    assert setup_status(paths).step == "playlist"
+
+
+def test_the_first_spotify_app_needs_a_login(paths: AppPaths) -> None:
+    assert save_spotify_app(paths, "id", "secret", post=lambda *a: 200) is True
+
+
 def test_bad_spotify_app_is_not_saved(paths: AppPaths) -> None:
     with pytest.raises(SetupError, match="don't work together"):
         save_spotify_app(paths, "id", "bad", post=lambda *a: 400)

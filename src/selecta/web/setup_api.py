@@ -26,8 +26,9 @@ from selecta.setup_flow import (
     generate_soulseek_credentials,
     save_library,
     save_soulseek,
-    save_spotify_app,
     setup_status,
+    store_spotify_app,
+    verify_spotify_app,
 )
 from selecta.spotify import SpotifyError
 from selecta.spotify_auth import REDIRECT_URI
@@ -112,6 +113,20 @@ class SpotifyLogin:
             raise SetupError(state["message"])
         raise SetupError("Spotify login didn't start. Try again.")
 
+    def replace_app(self, store: Callable[[], bool]) -> bool:
+        """Run ``store`` (which saves a new Spotify app) and forget any login
+        started for the previous one, so it is neither rejoined nor, if it
+        finishes late, saved over the new app. Returns what ``store`` returns.
+
+        Holds the lock across ``store`` so a late login can't write its token
+        between the app changing and the attempt being forgotten.
+        """
+        with self._lock:
+            result = store()
+            self._attempt = None
+            self._state, self._message = "idle", ""
+        return result
+
     def wait(self, timeout: float | None = None) -> bool:
         """Block until the current attempt finishes; False on timeout."""
         with self._lock:
@@ -125,8 +140,10 @@ class SpotifyLogin:
 
         try:
             refresh_token, _scope = self._auth_flow(secrets, opener=opener)
-            self._env_file.parent.mkdir(parents=True, exist_ok=True)
-            write_env(self._env_file, {"SPOTIFY_REFRESH_TOKEN": refresh_token})
+            with self._lock:
+                if self._attempt is attempt:  # else the app changed meanwhile
+                    self._env_file.parent.mkdir(parents=True, exist_ok=True)
+                    write_env(self._env_file, {"SPOTIFY_REFRESH_TOKEN": refresh_token})
         except Exception as exc:  # noqa: BLE001 - any failure must end in `error`, never hang
             self._finish(attempt, "error", _explain_login_failure(exc))
         else:
@@ -173,13 +190,14 @@ def _post(app: WebApp, route: str, payload: dict[str, Any]) -> Response | None:
         return _json(200, {"user": user.strip()})
 
     if route == "/api/setup/spotify-app":
-        save_spotify_app(
-            paths,
-            _text(payload, "client_id"),
-            _text(payload, "client_secret"),
-            post=app.setup_post,
+        client_id = _text(payload, "client_id").strip()
+        client_secret = _text(payload, "client_secret").strip()
+        # Verified before taking the login lock: it is a network call.
+        verify_spotify_app(client_id, client_secret, post=app.setup_post)
+        login_required = app.spotify_login.replace_app(
+            lambda: store_spotify_app(paths, client_id, client_secret)
         )
-        return _json(200, {"ok": True})
+        return _json(200, {"ok": True, "login_required": login_required})
 
     if route == "/api/setup/spotify-login":
         secrets = load_secrets(paths.env_file)

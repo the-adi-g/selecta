@@ -225,6 +225,19 @@ def test_env_preserves_keys_the_wizard_does_not_manage(tmp_path: Path) -> None:
     assert values["SLSK_USER"] == "dj"
 
 
+def test_removing_env_keys_keeps_the_rest(tmp_path: Path) -> None:
+    from selecta.wizard import _read_env, remove_env_keys, write_env
+
+    env = tmp_path / ".env"
+    remove_env_keys(env, ["SPOTIFY_REFRESH_TOKEN"])  # nothing to remove: no file appears
+    assert not env.exists()
+    write_env(env, {"SLSK_PASS": "p#ss word", "SPOTIFY_REFRESH_TOKEN": "tok"})
+    remove_env_keys(env, iter(["SPOTIFY_REFRESH_TOKEN", "NOT_THERE"]))
+    assert _read_env(env) == {"SLSK_PASS": "p#ss word"}
+    if os.name == "posix":
+        assert env.stat().st_mode & 0o077 == 0
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
 def test_env_is_owner_readable_only(tmp_path: Path) -> None:
     from selecta.wizard import write_env

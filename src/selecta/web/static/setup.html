@@ -309,11 +309,14 @@ async function step(id) {
   } else if (id === "spotify-app") {
     const empty = !$("client-id").value.trim() && !$("client-secret").value.trim();
     if (empty && appSaved) return;
-    await post("/api/setup/spotify-app", {
+    const r = await post("/api/setup/spotify-app", {
       client_id: $("client-id").value.trim(),
       client_secret: $("client-secret").value.trim(),
     });
     appSaved = true;
+    // A different app drops the old login; the server has already forgotten it.
+    if (r.login_required) loggedIn = false;
+    if (!loggedIn) resetLogin();
   }
 }
 
@@ -338,6 +341,16 @@ function setLogin(state, message) {
     loggedIn = true;
     if (ORDER[idx] === "spotify-login") $("next").disabled = false;
   }
+}
+
+// Back to a fresh "Log in with Spotify" button, as if the step were new.
+function resetLogin() {
+  clearInterval(pollTimer);
+  $("login-btn").disabled = false;
+  $("login-btn").textContent = "Log in with Spotify";
+  $("login-link").hidden = true;
+  $("login-help").hidden = true;
+  setLogin("idle", "");
 }
 
 function loginFailed(message) {
