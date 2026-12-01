@@ -4,7 +4,7 @@
 #
 # Adjust ExecStart to your install (native: the venv's selecta; or a docker run).
 [Unit]
-Description=selecta DJ music pipeline run
+Description=selecta library sync run
 After=network-online.target
 Wants=network-online.target
 

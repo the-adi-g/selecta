@@ -1,20 +1,25 @@
 # selecta
 
-> Keep your Spotify playlists downloaded — from Soulseek, into one clean,
-> deduplicated library.
+> Build a tidy, deduplicated local music library from your Spotify playlists.
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 ![Platform: Linux | macOS](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey.svg)
 
-`selecta` is a command-line tool that keeps a list of Spotify playlists synced
-to a folder of files. Every `run` reads each playlist from the Spotify API,
-works out which tracks you don't have yet, downloads exactly those from
-Soulseek (via the external `sockseek` tool), writes Spotify's metadata into
-each file's tags, and files it by name.
+`selecta` is a command-line tool that uses your Spotify playlists as the
+tracklist for a folder of local files — the kind DJs and offline listeners
+need. Every `run` reads each playlist from the Spotify API, works out which
+tracks your library is missing, looks for exactly those on the Soulseek
+network (via the external `sockseek` tool), writes clean metadata into each
+file's tags, and files it by name.
 
 It keeps its state in a local SQLite database and is **idempotent** — a run
 with nothing new to fetch does nothing at all.
+
+> ⚖️ **Use it responsibly.** selecta organises music; it grants no rights to
+> any. A streaming subscription does not license downloads. Only fetch
+> recordings you're entitled to — ones you've bought, that are freely
+> licensed, or that the rights-holder shares. See [Legal](#legal--licensing).
 
 New here? `selecta guide` walks you through it.
 
@@ -172,7 +177,23 @@ selecta is licensed under **AGPL-3.0-or-later** (see [`LICENSE`](LICENSE)).
 not linking. Every dependency and its license is recorded in
 [`LICENSES.md`](LICENSES.md).
 
-**On downloading:** the legality of downloading any particular track is **your
-responsibility**. selecta does not circumvent DRM (Spotify is read only for
-track *listings* and metadata) and never shares your files. Use a dedicated
-Soulseek account and be considerate of the network.
+**On downloading:** selecta is a library-management tool. It doesn't host,
+stream, or share music, and it grants you no rights to any. Whether you may
+download a particular recording depends on the recording and on where you live
+— **that is your responsibility**. Paying for a streaming service does not, on
+its own, entitle you to download copies. Good-faith uses include rebuilding a
+library of music you've bought, and fetching freely licensed or
+artist-shared releases.
+
+- **No DRM is circumvented.** Spotify is read only for track *listings* and
+  metadata; no audio ever comes from Spotify.
+- **Nothing is uploaded.** sockseek only downloads; selecta never shares your
+  files. Your IP address is still visible to the peers you download from.
+- **Spotify's terms are yours to keep.** You read Spotify through your own
+  developer app, under the [Spotify Developer Terms](https://developer.spotify.com/terms)
+  and [Developer Policy](https://developer.spotify.com/policy); Spotify can
+  revoke an app it considers non-compliant.
+- **Be a good Soulseek citizen.** Use a dedicated account and be considerate
+  of the network.
+
+selecta is provided **as is, without warranty** (AGPL-3.0 §15–16).

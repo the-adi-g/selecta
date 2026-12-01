@@ -42,8 +42,8 @@ from selecta.pipeline import (
 app = typer.Typer(
     name=APP_NAME,
     help=(
-        f"{APP_NAME} — keep Spotify playlists downloaded from Soulseek into one "
-        "deduplicated library.\n\n"
+        f"{APP_NAME} — build a tidy, deduplicated local music library from your "
+        "Spotify playlists.\n\n"
         f"New here? Run '{APP_NAME} guide' for a walkthrough, "
         f"or jump in with '{APP_NAME} init'."
     ),

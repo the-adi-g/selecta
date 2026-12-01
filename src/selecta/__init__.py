@@ -1,4 +1,4 @@
-"""selecta — keep Spotify playlists downloaded from Soulseek into one deduplicated library.
+"""selecta — build a tidy, deduplicated local music library from your Spotify playlists.
 
 The project's runtime identity flows from a single source of truth. The name
 lives *structurally* in only two places — this package directory and
