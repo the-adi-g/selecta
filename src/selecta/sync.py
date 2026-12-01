@@ -517,10 +517,12 @@ def raise_open_file_limit(
     A refusal from the OS is logged and tolerated: sockseek then runs as before.
     """
     if getter is None or setter is None or infinity is None:
-        try:
-            import resource
-        except ImportError:  # Windows
+        # An explicit platform check (not try/import) so mypy, which checks
+        # each platform separately, sees `resource` is never touched on Windows.
+        if sys.platform == "win32":
             return None
+        import resource
+
         getter = getter or (lambda: resource.getrlimit(resource.RLIMIT_NOFILE))
         setter = setter or (lambda lim: resource.setrlimit(resource.RLIMIT_NOFILE, lim))
         infinity = resource.RLIM_INFINITY if infinity is None else infinity
