@@ -26,6 +26,7 @@
     background: transparent; color: inherit; text-decoration: none;
     display: inline-block;
   }
+  [hidden] { display: none !important; }
   button[disabled] { opacity: .4; cursor: not-allowed; }
   button.small { padding: .1rem .5rem; font-size: .85em; }
   button.primary { font-weight: 600; }
@@ -141,6 +142,8 @@
   <button type="button" class="primary" id="login-btn">Log in with Spotify</button>
   <p id="login-link" hidden>The tab didn't open. <a id="login-url" target="_blank"
     rel="noopener">Click here to log in</a>.</p>
+  <p id="login-help" class="muted" hidden>Didn't see a Spotify tab?
+    <a href="#" id="login-url2" target="_blank" rel="noopener">Click here</a>.</p>
   <p id="login-status"></p>
   <details>
     <summary>Something went wrong?</summary>
@@ -196,6 +199,7 @@ let ownAccount = false;
 let loggedIn = false;
 let playlistsAdded = 0;
 let busy = false;
+let appSaved = false;
 let pollTimer = null;
 
 const call = (path, opts = {}) => fetch(path, {
@@ -203,14 +207,22 @@ const call = (path, opts = {}) => fetch(path, {
   headers: { "Content-Type": "application/json", "Authorization": `Bearer ${TOKEN}` },
 });
 
+const UNREACHABLE = "Can't reach the app. Check that its window is still open, then try again.";
+const EXPIRED = () => `This page has expired. Close it and double-click Start again${
+  status ? ` to reopen ${status.app_name}` : ""}.`;
+
 // Returns parsed JSON on success; throws an Error with the server's plain sentence.
 async function post(path, payload) {
-  const res = await call(path, { method: "POST", body: JSON.stringify(payload || {}) });
+  let res;
+  try {
+    res = await call(path, { method: "POST", body: JSON.stringify(payload || {}) });
+  } catch (e) {
+    throw new Error(UNREACHABLE);
+  }
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(body.error || (res.status === 403
-      ? "This page lost its connection. Reopen it from the app's link."
-      : "Something went wrong. Please try again."));
+    if (res.status === 403) throw new Error(EXPIRED());
+    throw new Error(body.error || "Something went wrong. Please try again.");
   }
   return body;
 }
@@ -295,10 +307,13 @@ async function step(id) {
       status.soulseek_user = r.user;
     }
   } else if (id === "spotify-app") {
+    const empty = !$("client-id").value.trim() && !$("client-secret").value.trim();
+    if (empty && appSaved) return;
     await post("/api/setup/spotify-app", {
       client_id: $("client-id").value.trim(),
       client_secret: $("client-secret").value.trim(),
     });
+    appSaved = true;
   }
 }
 
@@ -325,37 +340,57 @@ function setLogin(state, message) {
   }
 }
 
+function loginFailed(message) {
+  clearInterval(pollTimer);
+  $("login-btn").disabled = false;
+  $("login-btn").textContent = "Try again";
+  setLogin("error", message);
+}
+
 function pollLogin() {
   clearInterval(pollTimer);
   pollTimer = setInterval(async () => {
+    let s;
     try {
-      const res = await call("/api/setup/spotify-login");
-      const s = await res.json();
-      if (s.state === "ok" || s.state === "error") {
-        clearInterval(pollTimer);
-        $("login-btn").disabled = false;
-        setLogin(s.state, s.message);
-      } else {
-        setLogin("waiting", s.message || "Waiting for you to log in to Spotify…");
-      }
-    } catch (e) { /* keep trying */ }
+      s = await (await call("/api/setup/spotify-login")).json();
+    } catch (e) {
+      return loginFailed(UNREACHABLE);
+    }
+    if (s.state === "ok") {
+      clearInterval(pollTimer);
+      $("login-btn").disabled = false;
+      setLogin("ok");
+    } else if (s.state === "error") {
+      loginFailed(s.message || "Spotify login didn't work. Try again.");
+    } else if (s.state === "waiting") {
+      setLogin("waiting", s.message || "Waiting for you to log in to Spotify…");
+    } else {
+      loginFailed("The Spotify login stopped unexpectedly. Try again.");
+    }
   }, 1000);
 }
 
 $("login-btn").onclick = async () => {
   $("login-link").hidden = true;
   $("login-btn").disabled = true;
+  // Open the tab now, inside the click, so popup blockers allow it.
+  const w = window.open("about:blank", "_blank");
   setLogin("waiting", "Starting…");
   try {
     const r = await post("/api/setup/spotify-login");
-    const w = window.open(r.authorize_url, "_blank", "noopener");
-    if (!w) {
-      $("login-url").href = r.authorize_url;
+    $("login-url").href = r.authorize_url;
+    $("login-url2").href = r.authorize_url;
+    if (w) {
+      w.opener = null;
+      w.location.href = r.authorize_url;
+    } else {
       $("login-link").hidden = false;
     }
+    $("login-help").hidden = false;
     setLogin("waiting", "Waiting for you to log in to Spotify…");
     pollLogin();
   } catch (e) {
+    if (w) w.close();
     $("login-btn").disabled = false;
     setLogin("error", e.message);
   }
@@ -412,6 +447,7 @@ $("finish").onclick = (e) => {
     $("ss-have").hidden = false;
     $("ss-have").textContent = `Account ready: ${status.soulseek_user} ✓`;
   }
+  appSaved = ORDER.indexOf(FROM_API[status.step] || status.step) > ORDER.indexOf("spotify-app");
   playlistsAdded = status.playlists || 0;
   loggedIn = ORDER.indexOf(FROM_API[status.step] || status.step) > ORDER.indexOf("spotify-login");
   if (loggedIn) setLogin("ok");

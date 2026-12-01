@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -353,4 +354,11 @@ def test_static_pages_do_not_hardcode_the_app_name() -> None:
 def test_index_redirects_to_setup_when_unconfigured() -> None:
     static = Path(__file__).parent.parent / "src" / "selecta" / "web" / "static"
     html = (static / "index.html").read_text(encoding="utf-8")
-    assert "/api/setup" in html and "/setup" in html
+    assert 'fetch("/api/setup")' in html
+    assert "if (!s.configured) location.replace(`/setup?token=" in html
+
+
+def test_setup_page_hidden_attribute_wins_over_button_display() -> None:
+    static = Path(__file__).parent.parent / "src" / "selecta" / "web" / "static"
+    html = (static / "setup.html").read_text(encoding="utf-8")
+    assert re.search(r"\[hidden\]\s*\{\s*display:\s*none\s*!important", html)
