@@ -644,3 +644,49 @@ def test_setup_page_drops_the_login_when_the_spotify_app_changes() -> None:
     html = _setup_page()
     assert "if (r.login_required) loggedIn = false;" in html
     assert "if (!loggedIn) resetLogin();" in html
+
+
+def _index_page() -> str:
+    static = Path(__file__).parent.parent / "src" / "selecta" / "web" / "static"
+    return (static / "index.html").read_text(encoding="utf-8")
+
+
+def _visible_text(html: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", html))
+
+
+def _block(html: str, start: str) -> str:
+    """The source from ``start`` to the end of its statement block."""
+    begin = html.index(start)
+    return html[begin : html.index("\n};\n", begin)]
+
+
+def test_setup_checklist_says_to_accept_the_developer_terms() -> None:
+    assert "Tick the box to accept Spotify's Developer Terms, then click Save." in _visible_text(
+        _setup_page()
+    )
+
+
+def test_asking_for_a_new_soulseek_account_makes_one() -> None:
+    """Toggling back to "make me a new account" must make one even when an
+    account is already saved; before, the page skipped the request."""
+    html = _setup_page()
+    toggle = _block(html, '$("ss-toggle").onclick')
+    assert "if (!ownAccount) newAccount = true;" in toggle
+    assert "} else if (!status.soulseek_user || newAccount) {" in html
+    assert 'post("/api/setup/soulseek", { generate: true })' in html
+
+
+def test_get_my_music_starts_a_fetch_before_opening_the_dashboard() -> None:
+    finish = _block(_setup_page(), '$("finish").onclick')
+    start = finish.index('call("/api/jobs/run", { method: "POST", body: "{}" })')
+    assert start < finish.index("location.href")
+    assert "catch" in finish  # a busy (409) or unreachable app must not block the way on
+
+
+def test_dashboard_errors_are_plain_sentences() -> None:
+    html = _index_page()
+    assert "request failed" not in html
+    assert "This page has expired. Close it and double-click Start again" in html
+    assert "Can't reach the app. Check that its window is still open, then try again." in html
+    assert "if (res.status === 403) return { ok: false, body, error: EXPIRED() };" in html

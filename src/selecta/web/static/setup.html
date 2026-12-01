@@ -115,7 +115,9 @@
         <button type="button" class="small" data-copy="v-uri">Copy</button></div>
       <p class="warn">The Redirect URI must match exactly, with no extra spaces.</p>
       <div class="field">Under "Which API/SDKs are you planning to use?", tick
-        <strong>Web API</strong>. Then click <strong>Save</strong>.</div>
+        <strong>Web API</strong>.</div>
+      <div class="field">Tick the box to accept Spotify's Developer Terms,
+        then click <strong>Save</strong>.</div>
     </li>
     <li>
       <label><input type="checkbox"> Open your app's <strong>Settings</strong>.
@@ -196,6 +198,7 @@ const $ = (id) => document.getElementById(id);
 let status = null;
 let idx = 0;
 let ownAccount = false;
+let newAccount = false;   // asked for a fresh account over a saved one
 let loggedIn = false;
 let playlistsAdded = 0;
 let busy = false;
@@ -286,6 +289,7 @@ for (const box of document.querySelectorAll("#checklist input[type=checkbox]")) 
 
 $("ss-toggle").onclick = () => {
   ownAccount = !ownAccount;
+  if (!ownAccount) newAccount = true;
   $("ss-own").hidden = !ownAccount;
   $("ss-auto").hidden = ownAccount;
   $("ss-toggle").textContent = ownAccount ? "Make me a new account instead" : "I already have one";
@@ -302,9 +306,12 @@ async function step(id) {
     if (ownAccount) {
       const r = await post("/api/setup/soulseek", { user: $("ss-user").value, password: $("ss-pass").value });
       status.soulseek_user = r.user;
-    } else if (!status.soulseek_user) {
+    } else if (!status.soulseek_user || newAccount) {
       const r = await post("/api/setup/soulseek", { generate: true });
       status.soulseek_user = r.user;
+      newAccount = false;
+      $("ss-have").hidden = false;
+      $("ss-have").textContent = `Account ready: ${r.user} ✓`;
     }
   } else if (id === "spotify-app") {
     const empty = !$("client-id").value.trim() && !$("client-secret").value.trim();
@@ -434,18 +441,31 @@ $("pl-another").onclick = () => {
   $("pl-result").textContent = "";
 };
 
-$("finish").onclick = (e) => {
+$("finish").onclick = async (e) => {
   e.preventDefault();
+  $("finish").textContent = "Starting…";
+  // Start the first fetch now rather than when the timer next looks. A run
+  // already going (409) or any other answer must not stop the way on.
+  try {
+    await call("/api/jobs/run", { method: "POST", body: "{}" });
+  } catch (err) { /* the dashboard reports what happens next */ }
   location.href = `/?token=${encodeURIComponent(TOKEN)}`;
 };
 
 (async () => {
+  let res;
   try {
-    status = await (await fetch("/api/setup")).json();
+    res = await fetch("/api/setup");
   } catch (e) {
-    say("Can't reach the app. Reopen it and try again.", "err");
+    say(UNREACHABLE, "err");
     return;
   }
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    say(body.error || "Something went wrong. Please try again.", "err");
+    return;
+  }
+  status = body;
   document.title = `${status.app_name} setup`;
   $("title").textContent = `${status.app_name} setup`;
   $("v-name").textContent = status.app_name;

@@ -89,7 +89,9 @@ const TOKEN = new URLSearchParams(location.search).get("token") || "";
 
 // First launch: nothing is set up yet, so go to the guided setup instead.
 // The app name comes from the server, so no page hardcodes it.
+let appName = "";
 fetch("/api/setup").then((r) => r.json()).then((s) => {
+  appName = s.app_name || "";
   document.title = s.app_name;
   document.getElementById("app-name").textContent = s.app_name;
   if (!s.configured) location.replace(`/setup?token=${encodeURIComponent(TOKEN)}`);
@@ -101,10 +103,26 @@ const api = (path, opts = {}) => fetch(path, {
   headers: { "Content-Type": "application/json", "Authorization": `Bearer ${TOKEN}` },
 });
 
-const fail = async (res) => {
-  const body = await res.json().catch(() => ({ error: res.statusText }));
-  alert(body.error || "request failed");
-};
+const UNREACHABLE = "Can't reach the app. Check that its window is still open, then try again.";
+const EXPIRED = () => `This page has expired. Close it and double-click Start again${
+  appName ? ` to reopen ${appName}` : ""}.`;
+
+// A button's request. Resolves to { ok, body, error }; error is a plain
+// sentence to show when it did not work, never a raw status code.
+async function send(path, opts) {
+  let res;
+  try {
+    res = await api(path, opts);
+  } catch (e) {
+    return { ok: false, body: {}, error: UNREACHABLE };
+  }
+  const body = await res.json().catch(() => ({}));
+  if (res.ok) return { ok: true, body, error: "" };
+  if (res.status === 403) return { ok: false, body, error: EXPIRED() };
+  return { ok: false, body, error: body.error || "Something went wrong. Please try again." };
+}
+
+const fail = (r) => alert(r.error);
 
 document.getElementById("actions").innerHTML =
   STEPS.map((s) => `<button data-step="${s}">${s}</button>`).join("");
@@ -113,8 +131,8 @@ for (const b of document.querySelectorAll("#actions button")) {
 }
 document.getElementById("get").onclick = () => start("run");
 document.getElementById("open").onclick = async () => {
-  const res = await api("/api/open-folder", { method: "POST", body: "{}" });
-  if (!res.ok) await fail(res);
+  const r = await send("/api/open-folder", { method: "POST", body: "{}" });
+  if (!r.ok) fail(r);
 };
 for (const a of document.querySelectorAll("nav a")) {
   a.href = `/setup?step=${a.dataset.step}&token=${encodeURIComponent(TOKEN)}`;
@@ -127,48 +145,47 @@ document.getElementById("save-hours").onclick = async () => {
   const n = Number(hours.value);
   hoursMsg.className = "muted";
   hoursMsg.textContent = "";
-  const res = await api("/api/settings/interval", {
+  const r = await send("/api/settings/interval", {
     method: "POST", body: JSON.stringify({ hours: Number.isInteger(n) ? n : hours.value }),
   });
-  const body = await res.json().catch(() => ({}));
-  if (res.ok) {
+  if (r.ok) {
     hoursMsg.textContent = "Saved.";
   } else {
     hoursMsg.className = "err";
-    hoursMsg.textContent = body.error || "Couldn't save that.";
+    hoursMsg.textContent = r.error;
   }
 };
 
 async function start(step) {
-  const res = await api(`/api/jobs/${step}`, { method: "POST", body: "{}" });
-  if (!res.ok) await fail(res);
+  const r = await send(`/api/jobs/${step}`, { method: "POST", body: "{}" });
+  if (!r.ok) fail(r);
 }
 
 async function addSource() {
   const el = document.getElementById("src");
   if (!el.value.trim()) return;
-  const res = await api("/api/watchlist", {
+  const r = await send("/api/watchlist", {
     method: "POST", body: JSON.stringify({ source: el.value.trim() }),
   });
-  if (!res.ok) return fail(res);
+  if (!r.ok) return fail(r);
   el.value = "";
   refresh();
 }
 
 async function unwatch(source) {
   if (!confirm(`Stop watching ${source}?`)) return;
-  const res = await api(`/api/watchlist/${encodeURIComponent(source)}`, { method: "DELETE" });
-  if (!res.ok) return fail(res);
+  const r = await send(`/api/watchlist/${encodeURIComponent(source)}`, { method: "DELETE" });
+  if (!r.ok) return fail(r);
   refresh();
 }
 
 async function enqueue() {
   const el = document.getElementById("q");
   if (!el.value.trim()) return;
-  const res = await api("/api/queue", {
+  const r = await send("/api/queue", {
     method: "POST", body: JSON.stringify({ source: el.value.trim() }),
   });
-  if (!res.ok) return fail(res);
+  if (!r.ok) return fail(r);
   el.value = "";
   refresh();
 }
