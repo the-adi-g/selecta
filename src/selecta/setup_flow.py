@@ -132,6 +132,10 @@ def _check_writable(folder: Path) -> None:
 def save_library(paths: AppPaths, folder: Path) -> None:
     """Choose the library folder, keeping any other settings already saved."""
     folder = Path(str(folder).strip()).expanduser()
+    if not folder.is_absolute():
+        # Relative to what? The app's working folder, which is wherever the
+        # zip was unpacked: never where the user meant.
+        raise SetupError(f"Type the full folder path, for example {default_library_dir()}.")
     status = setup_status(paths)
     if status.library_locked and (
         status.library_path is None

@@ -62,6 +62,28 @@ def test_status_walks_the_steps_in_order(paths: AppPaths, tmp_path: Path) -> Non
     assert status.soulseek_user == "me" and status.playlists == 1
 
 
+@pytest.mark.parametrize("typed", ["Music", "my music/dj", "./lib", ""])
+def test_a_relative_folder_is_refused(paths: AppPaths, typed: str) -> None:
+    """A relative path would land the library inside the unzipped app folder."""
+    from selecta.setup_flow import default_library_dir
+
+    with pytest.raises(SetupError) as info:
+        save_library(paths, Path(typed))
+    assert str(info.value) == (
+        f"Type the full folder path, for example {default_library_dir()}."
+    )
+    assert not paths.settings_file.exists()
+
+
+def test_a_home_relative_folder_is_expanded(
+    paths: AppPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    save_library(paths, Path("~") / "Music" / "mine")
+    assert setup_status(paths).library_path == str(tmp_path / "home" / "Music" / "mine")
+
+
 def test_save_library_keeps_other_settings(paths: AppPaths, tmp_path: Path) -> None:
     save_library(paths, tmp_path / "a")
     text = paths.settings_file.read_text(encoding="utf-8")
