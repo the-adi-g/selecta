@@ -39,7 +39,8 @@ if TYPE_CHECKING:
 
 __all__ = ["WebApp", "build_status", "load_or_create_token", "make_server", "new_token"]
 
-_STATIC = Path(__file__).parent / "static" / "index.html"
+_STATIC_DIR = Path(__file__).parent / "static"
+_STATIC = _STATIC_DIR / "index.html"
 _JSON = {"Content-Type": "application/json; charset=utf-8"}
 _HTML = {"Content-Type": "text/html; charset=utf-8"}
 
@@ -243,6 +244,8 @@ class WebApp:
     def _handle_read(self, route: str) -> Response | None:
         if route == "/":
             return 200, dict(_HTML), _STATIC.read_bytes()
+        if route == "/setup":
+            return 200, dict(_HTML), (_STATIC_DIR / "setup.html").read_bytes()
         if route == "/api/health":
             return _json(200, {"app": APP_NAME, "version": __version__})
         if route == "/api/status":

@@ -322,3 +322,35 @@ def test_token_file_is_private_and_retightened(tmp_path: Path) -> None:
     path.chmod(0o644)
     assert load_or_create_token(paths) == token
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+_SETUP_SECTIONS = [
+    "welcome",
+    "folder",
+    "soulseek",
+    "spotify-app",
+    "spotify-login",
+    "playlist",
+    "done",
+]
+
+
+def test_setup_page_is_served_with_every_step(tmp_path: Path) -> None:
+    status, hdrs, body = _app(tmp_path).handle("GET", "/setup", {"Host": "127.0.0.1:8765"}, b"")
+    assert status == 200
+    assert hdrs["Content-Type"].startswith("text/html")
+    html = body.decode("utf-8")
+    for section in _SETUP_SECTIONS:
+        assert f'id="{section}"' in html
+
+
+def test_static_pages_do_not_hardcode_the_app_name() -> None:
+    static = Path(__file__).parent.parent / "src" / "selecta" / "web" / "static"
+    for page in ("index.html", "setup.html"):
+        assert APP_NAME not in (static / page).read_text(encoding="utf-8").lower(), page
+
+
+def test_index_redirects_to_setup_when_unconfigured() -> None:
+    static = Path(__file__).parent.parent / "src" / "selecta" / "web" / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    assert "/api/setup" in html and "/setup" in html

@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>selecta</title>
+<title>…</title>
 <style>
   :root { color-scheme: light dark; }
   body {
@@ -32,7 +32,7 @@
   .err { color: #d23; }
 </style>
 
-<h1>selecta &nbsp;<span id="state" class="muted">connecting…</span></h1>
+<h1><span id="app-name"></span> &nbsp;<span id="state" class="muted">connecting…</span></h1>
 
 <section id="actions"></section>
 
@@ -54,6 +54,14 @@
 
 <script>
 const TOKEN = new URLSearchParams(location.search).get("token") || "";
+
+// First launch: nothing is set up yet, so go to the guided setup instead.
+// The app name comes from the server, so no page hardcodes it.
+fetch("/api/setup").then((r) => r.json()).then((s) => {
+  document.title = s.app_name;
+  document.getElementById("app-name").textContent = s.app_name;
+  if (!s.configured) location.replace(`/setup?token=${encodeURIComponent(TOKEN)}`);
+}).catch(() => {});
 const STEPS = ["run", "sync", "ingest", "dedup"];
 
 const api = (path, opts = {}) => fetch(path, {

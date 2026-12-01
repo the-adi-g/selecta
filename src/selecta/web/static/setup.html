@@ -1,0 +1,420 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setup</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font: 15px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+    margin: 0 auto; padding: 1.5rem; max-width: 40rem;
+  }
+  h1 { font-size: 1.05rem; margin: 0 0 .6rem; font-weight: 600; }
+  h2 { font-size: 1.15rem; margin: 0 0 .8rem; font-weight: 600; }
+  p { margin: 0 0 .8rem; }
+  .dots { display: flex; gap: .5rem; margin: 0 0 1.5rem; }
+  .dots span {
+    width: .7rem; height: .7rem; border-radius: 50%;
+    border: 1px solid currentColor; opacity: .35;
+  }
+  .dots span.done { background: currentColor; opacity: .6; }
+  .dots span.now { background: currentColor; opacity: 1; }
+  section { display: none; margin-bottom: 1.2rem; }
+  section.active { display: block; }
+  button, .btn {
+    font: inherit; padding: .4rem .9rem; margin: 0 .4rem .4rem 0;
+    cursor: pointer; border: 1px solid currentColor; border-radius: 3px;
+    background: transparent; color: inherit; text-decoration: none;
+    display: inline-block;
+  }
+  button[disabled] { opacity: .4; cursor: not-allowed; }
+  button.small { padding: .1rem .5rem; font-size: .85em; }
+  button.primary { font-weight: 600; }
+  input[type=text], input[type=password] {
+    font: inherit; padding: .4rem .5rem; width: 100%; box-sizing: border-box;
+    margin-bottom: .6rem;
+  }
+  label { display: block; margin-bottom: .2rem; }
+  ol.steps { padding-left: 1.4rem; margin: 0 0 1rem; }
+  ol.steps li { margin-bottom: .7rem; }
+  ol.steps li.ticked { opacity: .6; }
+  code {
+    background: rgba(128, 128, 128, .18); padding: .05rem .3rem;
+    border-radius: 3px; word-break: break-all;
+  }
+  .field { margin: .3rem 0; }
+  .nav { margin-top: 1.4rem; display: flex; gap: .4rem; flex-wrap: wrap; }
+  .muted { opacity: .6; }
+  .err { color: #d23; }
+  .ok { color: #1a8f3c; }
+  #msg { min-height: 1.6rem; margin-top: .8rem; }
+  .warn { border-left: 3px solid currentColor; padding-left: .7rem; }
+  details { margin: .8rem 0; }
+  summary { cursor: pointer; }
+  details li { margin-bottom: .4rem; }
+</style>
+
+<h1 id="title"></h1>
+<div class="dots" id="dots"></div>
+
+<section id="welcome">
+  <h2>Welcome</h2>
+  <p>This app finds the songs on your Spotify playlists and downloads them
+    to a folder on your computer, in good quality.</p>
+  <p>Please use it responsibly: only download music you have the right to
+    have, and respect the artists and the people who share files.</p>
+  <p><strong>You'll need Spotify Premium and about 15 minutes, once.</strong>
+    After that it just works.</p>
+</section>
+
+<section id="folder">
+  <h2>Where should your music go?</h2>
+  <p>Pick a folder. Downloaded songs are saved here.</p>
+  <label for="folder-path">Music folder</label>
+  <input type="text" id="folder-path" autocomplete="off" spellcheck="false">
+  <p id="folder-locked" class="muted" hidden>
+    Your music folder is already in use, so it can't be changed here.</p>
+</section>
+
+<section id="soulseek">
+  <h2>Soulseek account</h2>
+  <div id="ss-auto">
+    <p>We'll make you a free Soulseek account. It's the network the music is
+      downloaded from. You don't need to do anything.</p>
+    <p id="ss-have" class="ok" hidden></p>
+  </div>
+  <div id="ss-own" hidden>
+    <label for="ss-user">Soulseek username</label>
+    <input type="text" id="ss-user" autocomplete="off" spellcheck="false">
+    <label for="ss-pass">Soulseek password</label>
+    <input type="password" id="ss-pass" autocomplete="off">
+  </div>
+  <button type="button" id="ss-toggle" class="small">I already have one</button>
+</section>
+
+<section id="spotify-app">
+  <h2>Make your Spotify app</h2>
+  <p>Spotify needs you to make a small "app" so this program can read your
+    playlists. It's free and takes a few minutes. Tick each step as you go.</p>
+  <ol class="steps" id="checklist">
+    <li>
+      <label><input type="checkbox"> Open the Spotify developer dashboard and
+        log in.</label><br>
+      <a class="btn" id="dash" href="https://developer.spotify.com/dashboard"
+         target="_blank" rel="noopener">Open dashboard</a>
+      <span class="muted">If it asks you to accept the developer terms, do that.</span>
+    </li>
+    <li>
+      <label><input type="checkbox"> Click <strong>Create app</strong> and fill
+        in these fields.</label>
+      <div class="field">App name: <code id="v-name"></code>
+        <button type="button" class="small" data-copy="v-name">Copy</button></div>
+      <div class="field">Description: <code id="v-desc">My music library</code>
+        <button type="button" class="small" data-copy="v-desc">Copy</button></div>
+      <div class="field">Redirect URI: <code id="v-uri"></code>
+        <button type="button" class="small" data-copy="v-uri">Copy</button></div>
+      <p class="warn">The Redirect URI must match exactly, with no extra spaces.</p>
+      <div class="field">Under "Which API/SDKs are you planning to use?", tick
+        <strong>Web API</strong>. Then click <strong>Save</strong>.</div>
+    </li>
+    <li>
+      <label><input type="checkbox"> Open your app's <strong>Settings</strong>.
+        Copy the <strong>Client ID</strong> and paste it here. Then click
+        <em>View client secret</em>, copy it and paste it here too.</label>
+      <label for="client-id">Client ID</label>
+      <input type="text" id="client-id" autocomplete="off" spellcheck="false">
+      <label for="client-secret">Client secret</label>
+      <input type="password" id="client-secret" autocomplete="off" spellcheck="false">
+      <p class="muted">We check these when you click Next.</p>
+    </li>
+    <li>
+      <label><input type="checkbox"> In your app, open <strong>User
+        Management</strong> and add the email address of your Spotify
+        account.</label>
+    </li>
+  </ol>
+</section>
+
+<section id="spotify-login">
+  <h2>Log in with Spotify</h2>
+  <p>This lets the app read your playlists. A new tab opens; log in and
+    click <strong>Agree</strong>, then come back here.</p>
+  <button type="button" class="primary" id="login-btn">Log in with Spotify</button>
+  <p id="login-link" hidden>The tab didn't open. <a id="login-url" target="_blank"
+    rel="noopener">Click here to log in</a>.</p>
+  <p id="login-status"></p>
+  <details>
+    <summary>Something went wrong?</summary>
+    <ul>
+      <li><strong>"Invalid redirect URI"</strong>: in your Spotify app's
+        settings, the Redirect URI must be exactly <code id="v-uri2"></code>.
+        Fix it, save, and try again.</li>
+      <li><strong>"User not registered in the developer dashboard"</strong>:
+        in your app's <em>User Management</em>, add the email of the Spotify
+        account you're logging in with.</li>
+      <li><strong>"Premium required"</strong>: Spotify only lets apps like
+        this work with a Premium account.</li>
+      <li><strong>Nothing happens</strong>: make sure no other window of this
+        app is open, then click the button again.</li>
+    </ul>
+  </details>
+</section>
+
+<section id="playlist">
+  <h2>Your first playlist</h2>
+  <p>In Spotify, open a playlist, choose Share, then <strong>Copy link to
+    playlist</strong>, and paste it here.</p>
+  <label for="pl-url">Playlist link</label>
+  <input type="text" id="pl-url" autocomplete="off" spellcheck="false"
+         placeholder="https://open.spotify.com/playlist/...">
+  <button type="button" id="pl-add">Add playlist</button>
+  <button type="button" id="pl-another" hidden>Add another</button>
+  <p id="pl-result" class="ok"></p>
+</section>
+
+<section id="done">
+  <h2>All set</h2>
+  <p>Everything is ready. Your music will start downloading.</p>
+  <a class="btn primary" id="finish" href="/">Get my music</a>
+</section>
+
+<div id="msg" class="err" role="alert"></div>
+
+<div class="nav">
+  <button type="button" id="back">Back</button>
+  <button type="button" class="primary" id="next">Next</button>
+</div>
+
+<script>
+const TOKEN = new URLSearchParams(location.search).get("token") || "";
+const ORDER = ["welcome", "folder", "soulseek", "spotify-app", "spotify-login", "playlist", "done"];
+const FROM_API = { spotify_app: "spotify-app", spotify_login: "spotify-login" };
+const $ = (id) => document.getElementById(id);
+
+let status = null;
+let idx = 0;
+let ownAccount = false;
+let loggedIn = false;
+let playlistsAdded = 0;
+let busy = false;
+let pollTimer = null;
+
+const call = (path, opts = {}) => fetch(path, {
+  ...opts,
+  headers: { "Content-Type": "application/json", "Authorization": `Bearer ${TOKEN}` },
+});
+
+// Returns parsed JSON on success; throws an Error with the server's plain sentence.
+async function post(path, payload) {
+  const res = await call(path, { method: "POST", body: JSON.stringify(payload || {}) });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(body.error || (res.status === 403
+      ? "This page lost its connection. Reopen it from the app's link."
+      : "Something went wrong. Please try again."));
+  }
+  return body;
+}
+
+function say(text, cls) {
+  const el = $("msg");
+  el.className = cls || "err";
+  el.textContent = text || "";
+}
+
+function render() {
+  ORDER.forEach((id, i) => $(id).classList.toggle("active", i === idx));
+  $("dots").replaceChildren(...ORDER.map((_, i) => {
+    const d = document.createElement("span");
+    d.className = i < idx ? "done" : i === idx ? "now" : "";
+    return d;
+  }));
+  const id = ORDER[idx];
+  $("back").hidden = idx === 0;
+  $("next").hidden = id === "done";
+  $("next").disabled = busy
+    || (id === "spotify-login" && !loggedIn)
+    || (id === "playlist" && playlistsAdded === 0);
+  say("");
+}
+
+function go(i) { idx = Math.max(0, Math.min(ORDER.length - 1, i)); render(); }
+
+function startIndex() {
+  const asked = new URLSearchParams(location.search).get("step");
+  if (asked) {
+    const id = FROM_API[asked] || asked;
+    if (ORDER.includes(id)) return ORDER.indexOf(id);
+  }
+  if (status.step === "folder" && !status.library_path) return 0;
+  return ORDER.indexOf(FROM_API[status.step] || status.step);
+}
+
+async function copyText(text, btn) {
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch (e) { /* fall back */ }
+  if (!ok) {
+    const t = document.createElement("textarea");
+    t.value = text; t.style.position = "fixed"; t.style.opacity = "0";
+    document.body.append(t); t.select();
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    t.remove();
+  }
+  const label = btn.dataset.label || btn.textContent;
+  btn.dataset.label = label;
+  btn.textContent = ok ? "Copied ✓" : "Select and copy it by hand";
+  setTimeout(() => { btn.textContent = label; }, 1800);
+}
+
+for (const b of document.querySelectorAll("button[data-copy]")) {
+  b.onclick = () => copyText($(b.dataset.copy).textContent, b);
+}
+for (const box of document.querySelectorAll("#checklist input[type=checkbox]")) {
+  box.onchange = () => box.closest("li").classList.toggle("ticked", box.checked);
+}
+
+$("ss-toggle").onclick = () => {
+  ownAccount = !ownAccount;
+  $("ss-own").hidden = !ownAccount;
+  $("ss-auto").hidden = ownAccount;
+  $("ss-toggle").textContent = ownAccount ? "Make me a new account instead" : "I already have one";
+  say("");
+};
+
+async function step(id) {
+  if (id === "folder") {
+    if (!status.library_locked) {
+      const r = await post("/api/setup/folder", { path: $("folder-path").value });
+      status.library_path = r.path;
+    }
+  } else if (id === "soulseek") {
+    if (ownAccount) {
+      const r = await post("/api/setup/soulseek", { user: $("ss-user").value, password: $("ss-pass").value });
+      status.soulseek_user = r.user;
+    } else if (!status.soulseek_user) {
+      const r = await post("/api/setup/soulseek", { generate: true });
+      status.soulseek_user = r.user;
+    }
+  } else if (id === "spotify-app") {
+    await post("/api/setup/spotify-app", {
+      client_id: $("client-id").value.trim(),
+      client_secret: $("client-secret").value.trim(),
+    });
+  }
+}
+
+$("next").onclick = async () => {
+  busy = true; $("next").disabled = true; say("Checking…", "muted");
+  try {
+    await step(ORDER[idx]);
+    busy = false;
+    go(idx + 1);
+  } catch (e) {
+    busy = false; $("next").disabled = false;
+    say(e.message, "err");
+  }
+};
+$("back").onclick = () => go(idx - 1);
+
+function setLogin(state, message) {
+  const el = $("login-status");
+  el.className = state === "ok" ? "ok" : state === "error" ? "err" : "muted";
+  el.textContent = state === "ok" ? "Connected to Spotify ✓" : message || "";
+  if (state === "ok") {
+    loggedIn = true;
+    if (ORDER[idx] === "spotify-login") $("next").disabled = false;
+  }
+}
+
+function pollLogin() {
+  clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
+    try {
+      const res = await call("/api/setup/spotify-login");
+      const s = await res.json();
+      if (s.state === "ok" || s.state === "error") {
+        clearInterval(pollTimer);
+        $("login-btn").disabled = false;
+        setLogin(s.state, s.message);
+      } else {
+        setLogin("waiting", s.message || "Waiting for you to log in to Spotify…");
+      }
+    } catch (e) { /* keep trying */ }
+  }, 1000);
+}
+
+$("login-btn").onclick = async () => {
+  $("login-link").hidden = true;
+  $("login-btn").disabled = true;
+  setLogin("waiting", "Starting…");
+  try {
+    const r = await post("/api/setup/spotify-login");
+    const w = window.open(r.authorize_url, "_blank", "noopener");
+    if (!w) {
+      $("login-url").href = r.authorize_url;
+      $("login-link").hidden = false;
+    }
+    setLogin("waiting", "Waiting for you to log in to Spotify…");
+    pollLogin();
+  } catch (e) {
+    $("login-btn").disabled = false;
+    setLogin("error", e.message);
+  }
+};
+
+async function addPlaylist() {
+  const url = $("pl-url").value.trim();
+  if (!url) { $("pl-result").className = "err"; $("pl-result").textContent = "Paste a playlist link first."; return; }
+  $("pl-add").disabled = true;
+  $("pl-result").className = "muted"; $("pl-result").textContent = "Reading the playlist…";
+  try {
+    const r = await post("/api/setup/playlist", { url });
+    playlistsAdded += 1;
+    $("pl-result").className = "ok";
+    $("pl-result").textContent = `${r.tracks} tracks found ✓`;
+    $("pl-another").hidden = false;
+    $("pl-add").hidden = true;
+    $("next").disabled = false;
+  } catch (e) {
+    $("pl-result").className = "err"; $("pl-result").textContent = e.message;
+  }
+  $("pl-add").disabled = false;
+}
+$("pl-add").onclick = addPlaylist;
+$("pl-another").onclick = () => {
+  $("pl-url").value = ""; $("pl-url").focus();
+  $("pl-another").hidden = true; $("pl-add").hidden = false;
+  $("pl-result").textContent = "";
+};
+
+$("finish").onclick = (e) => {
+  e.preventDefault();
+  location.href = `/?token=${encodeURIComponent(TOKEN)}`;
+};
+
+(async () => {
+  try {
+    status = await (await fetch("/api/setup")).json();
+  } catch (e) {
+    say("Can't reach the app. Reopen it and try again.", "err");
+    return;
+  }
+  document.title = `${status.app_name} setup`;
+  $("title").textContent = `${status.app_name} setup`;
+  $("v-name").textContent = status.app_name;
+  $("v-uri").textContent = status.redirect_uri;
+  $("v-uri2").textContent = status.redirect_uri;
+  $("folder-path").value = status.library_path || status.default_library;
+  if (status.library_locked) {
+    $("folder-path").readOnly = true;
+    $("folder-locked").hidden = false;
+  }
+  if (status.soulseek_user) {
+    $("ss-have").hidden = false;
+    $("ss-have").textContent = `Account ready: ${status.soulseek_user} ✓`;
+  }
+  playlistsAdded = status.playlists || 0;
+  loggedIn = ORDER.indexOf(FROM_API[status.step] || status.step) > ORDER.indexOf("spotify-login");
+  if (loggedIn) setLogin("ok");
+  go(startIndex());
+})();
+</script>
