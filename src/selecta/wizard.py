@@ -143,11 +143,11 @@ sync:
   min_bitrate_kbps: {s.sync.min_bitrate_kbps}   # MP3 floor; 320 is the minimum
   # seconds a file may differ from Spotify's length (-1 = don't check)
   length_tolerance_s: {s.sync.length_tolerance_s}
-  sldl_release: null            # null = use the pinned default
+  sldl_release: {_yaml_scalar(s.sync.sldl_release)}            # null = use the pinned default
   # >>> Extra sockseek configuration goes here <<<
   # Any flag {APP_NAME} doesn't surface can be passed straight through to sockseek,
   # e.g.  extra_args: ["--desperate", "--fast-search"]
-  extra_args: []
+  extra_args: {_yaml_scalar(list(s.sync.extra_args))}
 
 schedule:
   mode: {_yaml_scalar(s.schedule.mode)}              # manual | timer

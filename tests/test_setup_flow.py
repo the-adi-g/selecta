@@ -9,7 +9,7 @@ import pytest
 
 from conftest import FakeSpotify, track
 from selecta import APP_NAME
-from selecta.config import AppPaths, load_secrets
+from selecta.config import AppPaths, load_secrets, load_settings
 from selecta.db import Database
 from selecta.setup_flow import (
     SetupError,
@@ -71,6 +71,39 @@ def test_save_library_keeps_other_settings(paths: AppPaths, tmp_path: Path) -> N
     assert paths.watchlist_file.exists()
 
 
+def test_resaving_folder_keeps_pinned_release_and_extra_args(
+    paths: AppPaths, tmp_path: Path
+) -> None:
+    save_library(paths, tmp_path / "a")
+    text = paths.settings_file.read_text(encoding="utf-8")
+    text = text.replace("sldl_release: null", "sldl_release: v9.9.9").replace(
+        "extra_args: []", 'extra_args: ["--desperate"]'
+    )
+    paths.settings_file.write_text(text, encoding="utf-8")
+    save_library(paths, tmp_path / "b")
+    sync = load_settings(paths.config_dir, env={}).sync
+    assert sync.sldl_release == "v9.9.9" and sync.extra_args == ["--desperate"]
+
+
+def test_damaged_settings_file_is_not_overwritten(paths: AppPaths, tmp_path: Path) -> None:
+    paths.config_dir.mkdir(parents=True)
+    paths.settings_file.write_text("library: [oops\n", encoding="utf-8")
+    with pytest.raises(SetupError, match="settings file is damaged"):
+        save_library(paths, tmp_path / "lib")
+    assert paths.settings_file.read_text(encoding="utf-8") == "library: [oops\n"
+
+
+def test_malformed_watchlist_does_not_break_status(paths: AppPaths) -> None:
+    paths.config_dir.mkdir(parents=True)
+    paths.watchlist_file.write_text("entries: [oops\n", encoding="utf-8")
+    assert setup_status(paths).playlists == 0
+
+
+def test_rate_limited_spotify_says_wait() -> None:
+    with pytest.raises(SetupError, match="busy right now"):
+        verify_spotify_app("id", "s", post=lambda *a: 429)
+
+
 def test_folder_is_locked_once_files_exist(paths: AppPaths, tmp_path: Path) -> None:
     save_library(paths, tmp_path / "lib")
     paths.data_dir.mkdir(parents=True, exist_ok=True)
@@ -82,6 +115,7 @@ def test_folder_is_locked_once_files_exist(paths: AppPaths, tmp_path: Path) -> N
     with pytest.raises(SetupError, match="Moving your library isn't supported yet."):
         save_library(paths, tmp_path / "other")
     save_library(paths, tmp_path / "lib")  # re-saving the same folder is fine
+    save_library(paths, tmp_path / "x" / ".." / "lib")  # same folder, spelled differently
 
 
 @pytest.mark.skipif(
@@ -150,7 +184,7 @@ def test_playlist_url_with_tracking_params_is_accepted(paths: AppPaths) -> None:
 
 
 def test_playlist_errors_are_plain(paths: AppPaths) -> None:
-    with pytest.raises(SetupError, match="Spotify login didn't finish"):
+    with pytest.raises(SetupError, match="Couldn't read that playlist"):
         add_playlist(paths, URL, FakeSpotify())
     with pytest.raises(SetupError, match="playlist link"):
         add_playlist(paths, "not a link", FakeSpotify())

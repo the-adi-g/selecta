@@ -80,7 +80,10 @@ def _library_locked(paths: AppPaths) -> bool:
 def setup_status(paths: AppPaths) -> SetupStatus:
     """Report the first missing setup item, in the order the page asks for them."""
     secrets_ = load_secrets(paths.env_file)
-    playlists = len(_load_watchlist(paths.config_dir).entries)
+    try:
+        playlists = len(_load_watchlist(paths.config_dir).entries)
+    except ConfigError:
+        playlists = 0
     library_path: str | None = None
     if paths.settings_file.exists():
         try:
@@ -129,14 +132,20 @@ def save_library(paths: AppPaths, folder: Path) -> None:
     """Choose the library folder, keeping any other settings already saved."""
     folder = Path(str(folder).strip()).expanduser()
     status = setup_status(paths)
-    if status.library_locked and status.library_path != str(folder):
+    if status.library_locked and (
+        status.library_path is None
+        or Path(status.library_path).expanduser().resolve() != folder.resolve()
+    ):
         raise SetupError("Moving your library isn't supported yet.")
     _check_writable(folder)
     paths.config_dir.mkdir(parents=True, exist_ok=True)
     try:
         current = load_settings(paths.config_dir, env={}) if paths.settings_file.exists() else None
-    except ConfigError:
-        current = None
+    except ConfigError as exc:
+        raise SetupError(
+            f"Your {APP_NAME} settings file is damaged ({paths.settings_file}). "
+            "Fix or delete it, then try again."
+        ) from exc
     if current is None:
         settings = Settings.model_validate({"library": {"path": str(folder)}})
     else:
@@ -190,6 +199,8 @@ def verify_spotify_app(
         raise SetupError(
             "Couldn't reach Spotify. Check your internet connection and try again."
         ) from exc
+    if status == 429:
+        raise SetupError("Spotify is busy right now. Wait a minute and try again.")
     if status >= 500:
         raise SetupError("Couldn't reach Spotify. Check your internet connection and try again.")
     if status != 200:
@@ -239,7 +250,13 @@ def add_playlist(paths: AppPaths, url: str, spotify: SpotifyAPI) -> int:
     try:
         playlist = spotify.playlist(cleaned)
     except SpotifyError as exc:
-        raise SetupError(explain_spotify_error(str(exc))) from exc
+        explained = explain_spotify_error(str(exc))
+        if explained.startswith("Spotify login didn't finish"):
+            explained = (
+                "Couldn't read that playlist. "
+                "Check the link, and that the playlist is public or yours."
+            )
+        raise SetupError(explained) from exc
     try:
         add_source(paths.config_dir, cleaned, playlist.name)
     except SourceError as exc:
