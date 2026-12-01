@@ -7,6 +7,10 @@ on:
   push:
     tags: ["v*"]
 
+# Read-only by default; only the release job may write (to create the Release).
+permissions:
+  contents: read
+
 jobs:
   test:
     strategy:
@@ -48,4 +52,13 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --generate-notes
+        # Exactly the mac and the Windows zip: a stray or missing one must stop
+        # the release, not ship (or fail to glob) quietly.
+        run: |
+          shopt -s nullglob
+          zips=(dist/*.zip)
+          if [ "${#zips[@]}" -ne 2 ]; then
+            echo "expected exactly 2 zips in dist/, found ${#zips[@]}: ${zips[*]}" >&2
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" "${zips[@]}" --generate-notes

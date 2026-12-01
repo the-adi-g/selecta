@@ -528,3 +528,28 @@ def test_release_workflow_pins_the_uv_the_zips_ship():
     workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     pinned = re.findall(r'^\s*version:\s*"([^"]+)"', workflow, re.MULTILINE)
     assert pinned == [_load_build_release().UV_VERSION]
+
+
+def test_release_workflow_is_read_only_except_where_it_publishes() -> None:
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    )
+    assert workflow["permissions"] == {"contents": "read"}
+    jobs = workflow["jobs"]
+    assert "permissions" not in jobs["test"]
+    assert jobs["release"]["permissions"] == {"contents": "write"}
+
+
+def test_release_publishes_exactly_the_two_zips() -> None:
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    )
+    publish = next(s for s in workflow["jobs"]["release"]["steps"]
+                   if s.get("name") == "Publish the release")["run"]
+    check = publish.index('if [ "${#zips[@]}" -ne 2 ]; then')
+    assert check < publish.index("exit 1") < publish.index("gh release create")
+    assert 'gh release create "$GITHUB_REF_NAME" "${zips[@]}" --generate-notes' in publish
