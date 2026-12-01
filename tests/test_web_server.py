@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+
+import pytest
 
 from selecta import APP_NAME, __version__
 from selecta.config import AppPaths
@@ -279,3 +282,43 @@ def test_empty_token_file_is_regenerated(tmp_path: Path) -> None:
 def test_health_needs_no_token(tmp_path: Path) -> None:
     status, body = _get(_app(tmp_path), "/api/health")
     assert status == 200 and body == {"app": APP_NAME, "version": __version__}
+
+
+@pytest.mark.parametrize("bad", ["abc", "x" * 40 + " y", "a&b" + "c" * 40, "a" * 40 + "\nb"])
+def test_corrupt_token_is_regenerated(tmp_path: Path, bad: str) -> None:
+    paths = AppPaths(config_dir=tmp_path / "c", data_dir=tmp_path / "d")
+    paths.data_dir.mkdir()
+    (paths.data_dir / "web-token").write_text(bad, encoding="utf-8")
+    token = load_or_create_token(paths)
+    assert token != bad and len(token) >= 32
+    assert load_or_create_token(paths) == token
+
+
+def test_valid_token_wins_a_creation_race(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from selecta.web import server
+
+    paths = AppPaths(config_dir=tmp_path / "c", data_dir=tmp_path / "d")
+    paths.data_dir.mkdir()
+    winner = "w" * 43
+    (paths.data_dir / "web-token").write_text(winner, encoding="utf-8")
+    real = server._read_token
+    calls = []
+
+    def first_look_misses(path: Path) -> str | None:
+        calls.append(path)
+        return None if len(calls) == 1 else real(path)
+
+    monkeypatch.setattr(server, "_read_token", first_look_misses)
+    assert load_or_create_token(paths) == winner
+    assert list(paths.data_dir.iterdir()) == [paths.data_dir / "web-token"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_token_file_is_private_and_retightened(tmp_path: Path) -> None:
+    paths = AppPaths(config_dir=tmp_path / "c", data_dir=tmp_path / "d")
+    token = load_or_create_token(paths)
+    path = paths.data_dir / "web-token"
+    assert path.stat().st_mode & 0o777 == 0o600
+    path.chmod(0o644)
+    assert load_or_create_token(paths) == token
+    assert path.stat().st_mode & 0o777 == 0o600

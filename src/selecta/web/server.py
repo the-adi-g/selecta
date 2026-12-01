@@ -13,7 +13,9 @@ license discipline (an AGPL repo vetting every import) stays a non-issue.
 from __future__ import annotations
 
 import json
+import os
 import queue as _queue
+import re
 import secrets
 import threading
 from collections.abc import Callable, Iterator
@@ -61,21 +63,56 @@ def new_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+_TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,}")
+
+
+def _read_token(path: Path) -> str | None:
+    """The stored token if it is well-formed, else None."""
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text if _TOKEN_RE.fullmatch(text) else None
+
+
 def load_or_create_token(paths: AppPaths) -> str:
     """The UI token, stable across launches so a second launch can reopen the
-    same page. Stored owner-only in the data dir; an empty or unreadable file
-    is replaced."""
+    same page. Stored owner-only in the data dir. A missing, empty or corrupt
+    file is replaced; creation is atomic (private temp file, then link/replace)
+    so a concurrent launch never reads a partial file and the first valid
+    writer wins."""
     path = paths.data_dir / "web-token"
-    try:
-        existing = path.read_text(encoding="utf-8").strip()
-    except (OSError, UnicodeDecodeError):
-        existing = ""
+    existing = _read_token(path)
     if existing:
+        make_private(path)
         return existing
-    token = new_token()
+
     paths.data_dir.mkdir(parents=True, exist_ok=True)
-    path.write_text(token, encoding="utf-8")
-    make_private(path)
+    token = new_token()
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(token)
+        make_private(tmp)
+        # Someone may have created a valid token since our first look.
+        winner = _read_token(path)
+        if winner:
+            make_private(path)
+            return winner
+        if path.exists():  # corrupt leftover: overwrite it
+            os.replace(tmp, path)
+        else:
+            try:
+                os.link(tmp, path)  # atomic and refuses to clobber a racer
+            except FileExistsError:
+                winner = _read_token(path)
+                if winner:
+                    make_private(path)
+                    return winner
+                os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
     return token
 
 
