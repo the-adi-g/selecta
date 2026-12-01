@@ -32,6 +32,10 @@ COMMAND = f"Start {APP_NAME}.command"
 BAT = f"Start {APP_NAME}.bat"
 
 posix_only = pytest.mark.skipif(os.name != "posix", reason="runs a bash launcher")
+APP_FAILED = (
+    f"Something went wrong with {APP_NAME}. "
+    f"Send a screenshot of this window to whoever gave you {APP_NAME}."
+)
 
 
 def _load_build_release() -> ModuleType:
@@ -170,6 +174,24 @@ def test_bat_pauses_on_every_failure_path(zips: dict[str, Path]) -> None:
         tail = [line.strip().lower() for line in lines[labels[label] + 1:]]
         end = next(i for i, line in enumerate(tail) if line.startswith("exit /b"))
         assert "pause" in tail[:end], label
+
+
+def test_bat_says_what_to_do_when_the_app_fails(zips: dict[str, Path]) -> None:
+    lines = _read(zips["windows"], f"{APP_NAME}/{BAT}").decode().splitlines()
+    tail = lines[lines.index(":app_failed") + 1:]
+    assert tail.index(f"echo {APP_FAILED}") < tail.index("pause")
+
+
+def test_bat_compares_the_installed_version_field_by_field(zips: dict[str, Path]) -> None:
+    """``uv tool list`` prints "<name> v<version>" with LF endings; compare the two
+    tokens rather than whole lines with findstr."""
+    text = _read(zips["windows"], f"{APP_NAME}/{BAT}").decode()
+    assert "findstr" not in text
+    assert (
+        'for /f "usebackq tokens=1,2" %%A in (`call "%UV%" tool list 2^>nul`) do '
+        f'if "%%A"=="{APP_NAME}" if "%%B"=="v{VERSION}" set "INSTALLED=1"'
+    ) in text
+    assert "if not defined INSTALLED goto install" in text
 
 
 def test_bat_refuses_anything_but_exactly_one_wheel(zips: dict[str, Path]) -> None:
@@ -464,8 +486,9 @@ def test_app_error_keeps_the_window_open(launch: Launch) -> None:
     result = launch.run(FAKE_APP_EXIT="1")
     assert result.returncode == 1
     assert "started app" in result.stdout
-    assert "Press any key" in result.stdout
     assert "Something went wrong setting up" not in result.stdout
+    said = result.stdout.index(APP_FAILED)
+    assert said < result.stdout.index("Press any key")
 
 
 @posix_only

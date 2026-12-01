@@ -95,6 +95,8 @@ status=0
 case "$status" in
   0 | 129 | 130 | 143) exit 0 ;;  # finished, or the window was closed / Ctrl-C
   *)
+    echo
+    echo "Something went wrong with @APP_NAME@. Send a screenshot of this window to whoever gave you @APP_NAME@."
     press_any_key
     exit "$status"
     ;;

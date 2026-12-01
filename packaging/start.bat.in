@@ -38,9 +38,11 @@ for /f "usebackq delims=" %%D in (`call "%UV%" tool dir --bin`) do set "BIN_DIR=
 if not defined BIN_DIR goto fail
 set "APP=%BIN_DIR%\@APP_NAME@.exe"
 
-rem "uv tool list" prints a line "NAME vVERSION" for each installed tool.
-"%UV%" tool list 2>nul | findstr /l /x /c:"@APP_NAME@ v@VERSION@" >nul
-if errorlevel 1 goto install
+rem "uv tool list" prints "NAME vVERSION" for each installed tool (with LF
+rem line endings), then "- COMMAND" lines. Compare the first two fields.
+set "INSTALLED="
+for /f "usebackq tokens=1,2" %%A in (`call "%UV%" tool list 2^>nul`) do if "%%A"=="@APP_NAME@" if "%%B"=="v@VERSION@" set "INSTALLED=1"
+if not defined INSTALLED goto install
 if not exist "%APP%" goto install
 goto run
 
@@ -57,6 +59,7 @@ exit /b 0
 
 :app_failed
 echo.
+echo Something went wrong with @APP_NAME@. Send a screenshot of this window to whoever gave you @APP_NAME@.
 pause
 exit /b 1
 
