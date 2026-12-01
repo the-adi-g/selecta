@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from selecta import APP_NAME, __version__
 from selecta.config import AppPaths
 from selecta.db import Database
-from selecta.web.server import WebApp, build_status
+from selecta.web.server import WebApp, build_status, load_or_create_token
 
 TOKEN = "test-token"
 
@@ -260,3 +261,21 @@ def test_serve_command_is_registered() -> None:
     result = CliRunner().invoke(cli_app, ["serve", "--help"])
     assert result.exit_code == 0
     assert "127.0.0.1" in result.output
+
+
+def test_token_is_reused_across_launches(tmp_path: Path) -> None:
+    paths = AppPaths(config_dir=tmp_path / "c", data_dir=tmp_path / "d")
+    first = load_or_create_token(paths)
+    assert load_or_create_token(paths) == first and len(first) >= 32
+
+
+def test_empty_token_file_is_regenerated(tmp_path: Path) -> None:
+    paths = AppPaths(config_dir=tmp_path / "c", data_dir=tmp_path / "d")
+    paths.data_dir.mkdir()
+    (paths.data_dir / "web-token").write_text("  \n", encoding="utf-8")
+    assert len(load_or_create_token(paths)) >= 32
+
+
+def test_health_needs_no_token(tmp_path: Path) -> None:
+    status, body = _get(_app(tmp_path), "/api/health")
+    assert status == 200 and body == {"app": APP_NAME, "version": __version__}

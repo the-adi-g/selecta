@@ -23,8 +23,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlparse
 
-from selecta import APP_NAME
-from selecta.config import AppPaths, load_secrets, load_watchlist
+from selecta import APP_NAME, __version__
+from selecta.config import AppPaths, load_secrets, load_watchlist, make_private
 from selecta.db import Database, TrackStatus
 from selecta.web.runner import JobRunner
 
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from selecta.config import Secrets
     from selecta.spotify import SpotifyAPI
 
-__all__ = ["WebApp", "build_status", "make_server", "new_token"]
+__all__ = ["WebApp", "build_status", "load_or_create_token", "make_server", "new_token"]
 
 _STATIC = Path(__file__).parent / "static" / "index.html"
 _JSON = {"Content-Type": "application/json; charset=utf-8"}
@@ -57,8 +57,26 @@ Response = tuple[int, dict[str, str], bytes]
 
 
 def new_token() -> str:
-    """A per-session secret. Held in memory only — never logged, never stored."""
+    """A fresh random secret. Never logged; persisted only by load_or_create_token."""
     return secrets.token_urlsafe(32)
+
+
+def load_or_create_token(paths: AppPaths) -> str:
+    """The UI token, stable across launches so a second launch can reopen the
+    same page. Stored owner-only in the data dir; an empty or unreadable file
+    is replaced."""
+    path = paths.data_dir / "web-token"
+    try:
+        existing = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        existing = ""
+    if existing:
+        return existing
+    token = new_token()
+    paths.data_dir.mkdir(parents=True, exist_ok=True)
+    path.write_text(token, encoding="utf-8")
+    make_private(path)
+    return token
 
 
 def build_status(db: Database) -> dict[str, Any]:
@@ -169,6 +187,8 @@ class WebApp:
     def _handle_read(self, route: str) -> Response | None:
         if route == "/":
             return 200, dict(_HTML), _STATIC.read_bytes()
+        if route == "/api/health":
+            return _json(200, {"app": APP_NAME, "version": __version__})
         if route == "/api/status":
             with Database.open(self.paths.db_path) as db:
                 return _json(200, build_status(db))
