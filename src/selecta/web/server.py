@@ -13,6 +13,7 @@ license discipline (an AGPL repo vetting every import) stays a non-issue.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import queue as _queue
 import re
@@ -80,6 +81,13 @@ _STREAM = b"<sse>"
 Response = tuple[int, dict[str, str], bytes]
 
 _BUSY = "A music check is already in progress. Wait for it to finish, then try again."
+_UNEXPECTED = (
+    f"Something went wrong. Close {APP_NAME} and double-click Start again; if it keeps "
+    f"happening, send a screenshot of this page to whoever gave you {APP_NAME}."
+)
+
+# A child of the app logger: its records reach the log file and the log pane.
+_log = logging.getLogger(f"{APP_NAME}.web")
 
 
 def new_token() -> str:
@@ -221,6 +229,9 @@ def _default_spotify(secrets: Secrets) -> SpotifyAPI:
 class WebApp:
     paths: AppPaths
     token: str
+    # The port the server is bound to; make_server fills it in. Until then no
+    # Host is accepted (see _host_ok).
+    port: int | None = None
     runner: JobRunner | None = None
     spotify: Callable[[Secrets], SpotifyAPI] = _default_spotify
     auth_flow: Callable[..., tuple[str, str]] = run_auth_flow
@@ -235,6 +246,19 @@ class WebApp:
         )
 
     # -- security --------------------------------------------------------- #
+
+    def _host_ok(self, headers: dict[str, str]) -> bool:
+        """Reject DNS rebinding.
+
+        A hostile page can point its own name at 127.0.0.1; the browser then
+        treats us as that page's origin, so the Origin check passes. The Host
+        header still carries the hostile name, so accept only our own.
+        """
+        if self.port is None:
+            return False
+        lowered = {k.lower(): v for k, v in headers.items()}
+        host = lowered.get("host", "").strip().lower()
+        return host in {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
 
     def _origin_ok(self, headers: dict[str, str]) -> bool:
         """Reject cross-origin callers.
@@ -260,6 +284,8 @@ class WebApp:
     # -- routing ---------------------------------------------------------- #
 
     def handle(self, method: str, path: str, headers: dict[str, str], body: bytes) -> Response:
+        if not self._host_ok(headers):
+            return _json(400, {"error": "Open this page with the link the app's window shows."})
         if not self._origin_ok(headers):
             return _json(403, {"error": "cross-origin request rejected"})
 
@@ -410,9 +436,17 @@ class _Handler(BaseHTTPRequestHandler):
     def _dispatch(self, method: str) -> None:
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
-        status, headers, payload = self._app.handle(
-            method, self.path, dict(self.headers.items()), body
-        )
+        try:
+            status, headers, payload = self._app.handle(
+                method, self.path, dict(self.headers.items()), body
+            )
+        except Exception:
+            # An unplugged drive, a locked database, an unwritable .env: say so
+            # plainly instead of dropping the connection, which the page would
+            # misreport as "can't reach the app". The path only: the query can
+            # carry the token.
+            _log.exception("%s %s failed", method, urlparse(self.path).path)
+            status, headers, payload = _json(500, {"error": _UNEXPECTED})
         if payload == _STREAM:
             self._stream(status, headers)
             return
@@ -433,8 +467,10 @@ class _Handler(BaseHTTPRequestHandler):
             for chunk in sse_frames(self._app, stop):
                 self.wfile.write(chunk)
                 self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            pass  # the browser navigated away; nothing to report
+        except ConnectionError:
+            # The browser navigated away. Windows says ConnectionAbortedError
+            # (WinError 10053); POSIX says BrokenPipeError or ConnectionResetError.
+            pass
         finally:
             stop.set()
 
@@ -451,9 +487,20 @@ class _Handler(BaseHTTPRequestHandler):
         pass  # the app logger already records everything worth recording
 
 
+class _Server(ThreadingHTTPServer):
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """The stock version prints a traceback to the console window. A closed
+        tab is routine; anything else goes to the log, not over the window."""
+        exc = sys.exc_info()[1]
+        if isinstance(exc, ConnectionError):
+            return
+        _log.exception("request from %s failed", client_address)
+
+
 def make_server(app: WebApp, host: str, port: int) -> ThreadingHTTPServer:
     """Threading is mandatory, not a nicety: one held-open SSE connection would
     block every other request on a single-threaded server."""
-    server = ThreadingHTTPServer((host, port), _Handler)
+    server = _Server((host, port), _Handler)
     server.app = app  # type: ignore[attr-defined]
+    app.port = server.server_address[1]  # port 0 binds a free one
     return server

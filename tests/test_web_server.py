@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -31,7 +32,7 @@ def _app(tmp_path: Path) -> WebApp:
     )
     (tmp_path / "data").mkdir(parents=True, exist_ok=True)
     paths = AppPaths(config_dir=config_dir, data_dir=tmp_path / "data")
-    return WebApp(paths=paths, token=TOKEN)
+    return WebApp(paths=paths, token=TOKEN, port=8765)
 
 
 def _get(app: WebApp, path: str, **headers: str) -> tuple[int, object]:
@@ -490,3 +491,144 @@ def test_dashboard_offers_the_check_interval() -> None:
     assert "Check for new music every" in page
     assert "/api/settings/interval" in page
     assert 'min="1"' in page and 'max="24"' in page
+
+
+@pytest.fixture
+def no_console_handler(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Drop basicConfig's console handler: a CLI test may have left one on the
+    root logger, bound to a stream its runner has since closed. Where records
+    go is the logging config's business; these tests check the server itself
+    writes nothing to stderr."""
+    root = logging.getLogger()
+    kept = [h for h in root.handlers if type(h) is not logging.StreamHandler]
+    monkeypatch.setattr(root, "handlers", kept)
+
+
+def _serve(app: WebApp) -> tuple[object, int]:
+    import threading
+
+    from selecta.web.server import make_server
+
+    server = make_server(app, "127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, server.server_address[1]
+
+
+@pytest.mark.usefixtures("no_console_handler")
+def test_an_unexpected_error_is_a_plain_500_not_a_dropped_connection(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    """No settings yet: Open music folder hits a ConfigError the route doesn't expect."""
+    import http.client
+
+    app = _app(tmp_path)
+    app.paths.settings_file.unlink()
+    server, port = _serve(app)
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("POST", "/api/open-folder", body=b"{}",
+                     headers={"Authorization": f"Bearer {TOKEN}"})
+        response = conn.getresponse()
+        assert response.status == 500
+        assert json.loads(response.read()) == {
+            "error": f"Something went wrong. Close {APP_NAME} and double-click Start again; "
+            "if it keeps happening, send a screenshot of this page to whoever gave you "
+            f"{APP_NAME}."
+        }
+    finally:
+        server.shutdown()  # type: ignore[attr-defined]
+        server.server_close()  # type: ignore[attr-defined]
+    assert capsys.readouterr().err == ""
+    logged = [r for r in caplog.records if r.exc_info]
+    assert logged and "/api/open-folder" in logged[0].getMessage()
+    assert TOKEN not in caplog.text
+
+
+def test_a_tab_closed_mid_stream_is_silent_on_every_os(tmp_path: Path) -> None:
+    """Windows reports a closed tab as ConnectionAbortedError (WinError 10053)."""
+    from selecta.web.server import _Handler
+
+    class _Gone:
+        def write(self, _data: bytes) -> int:
+            raise ConnectionAbortedError(10053, "aborted")
+
+        def flush(self) -> None:
+            pass
+
+    class _Server:
+        app = _app(tmp_path)
+
+    handler = _Handler.__new__(_Handler)
+    handler.server = _Server()  # type: ignore[assignment]
+    handler.wfile = _Gone()  # type: ignore[assignment]
+    handler.send_response = lambda *_a: None  # type: ignore[method-assign]
+    handler.send_header = lambda *_a: None  # type: ignore[method-assign]
+    handler.end_headers = lambda: None  # type: ignore[method-assign]
+    handler._stream(200, {})  # must not raise
+
+
+@pytest.mark.usefixtures("no_console_handler")
+def test_server_errors_go_to_the_log_not_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    from selecta.web.server import make_server
+
+    server = make_server(_app(tmp_path), "127.0.0.1", 0)
+    try:
+        try:
+            raise ConnectionAbortedError(10053, "aborted")
+        except ConnectionAbortedError:
+            server.handle_error(None, ("127.0.0.1", 1))  # type: ignore[arg-type]
+        assert not caplog.records  # a closed tab is not worth a word
+        try:
+            raise RuntimeError("unexpected")
+        except RuntimeError:
+            server.handle_error(None, ("127.0.0.1", 1))  # type: ignore[arg-type]
+    finally:
+        server.server_close()
+    assert capsys.readouterr().err == ""
+    assert [r.exc_info[0] for r in caplog.records if r.exc_info] == [RuntimeError]
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1:8765", "localhost:8765", "LOCALHOST:8765"])
+def test_our_own_host_is_served(tmp_path: Path, host: str) -> None:
+    status, _hdrs, _body = _app(tmp_path).handle("GET", "/api/health", {"Host": host}, b"")
+    assert status == 200
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Host": "evil.example:8765"},     # DNS rebinding: a foreign name pointed at us
+        {"Host": "evil.example"},
+        {"Host": "127.0.0.1:9999"},        # not the port we are bound to
+        {"Host": "127.0.0.1"},
+        {},                                # no Host at all
+    ],
+)
+def test_a_foreign_host_is_rejected_on_every_route(
+    tmp_path: Path, headers: dict[str, str]
+) -> None:
+    app = _app(tmp_path)
+    for method, path in [("GET", "/"), ("GET", "/api/health"), ("GET", "/api/setup"),
+                         ("POST", "/api/open-folder")]:
+        status, _hdrs, body = app.handle(
+            method, path, {**headers, "Authorization": f"Bearer {TOKEN}"}, b"{}"
+        )
+        assert status == 400, (method, path)
+        assert "error" in json.loads(body)
+
+
+def test_binding_sets_the_port_the_host_check_expects(tmp_path: Path) -> None:
+    import http.client
+
+    app = _app(tmp_path)
+    server, port = _serve(app)
+    try:
+        assert app.port == port
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/api/health", headers={"Host": "evil.example"})
+        assert conn.getresponse().status == 400
+    finally:
+        server.shutdown()  # type: ignore[attr-defined]
+        server.server_close()  # type: ignore[attr-defined]

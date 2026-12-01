@@ -37,6 +37,7 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> WebApp:
     return WebApp(
         paths=AppPaths(config_dir=tmp_path / "cfg", data_dir=tmp_path / "data"),
         token=TOKEN,
+        port=8765,
         spotify=lambda _secrets: spotify,
         setup_post=lambda *_a: 200,
     )
@@ -73,7 +74,11 @@ def test_setup_post_from_a_foreign_origin_is_rejected(app: WebApp, tmp_path: Pat
     status, _hdrs, _raw = app.handle(
         "POST",
         "/api/setup/folder",
-        {"Authorization": f"Bearer {TOKEN}", "Origin": "http://evil.example"},
+        {
+            "Host": "127.0.0.1:8765",
+            "Authorization": f"Bearer {TOKEN}",
+            "Origin": "http://evil.example",
+        },
         json.dumps({"path": str(tmp_path / "lib")}).encode(),
     )
     assert status == 403
