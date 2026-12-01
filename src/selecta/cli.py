@@ -66,8 +66,32 @@ _LOG_MAX_BYTES = 5 * 1024 * 1024
 _LOG_BACKUPS = 3
 
 
+_LOG_FORMAT = f"%(asctime)s {APP_NAME} %(levelname)s %(message)s"
+
+
+class _OneLineFormatter(logging.Formatter):
+    """The console (the launcher window) gets one line per record: the message
+    plus the exception's first line, never a traceback, which a non-coder
+    reads as a crash. File handlers keep the full traceback."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        saved = record.exc_info, record.exc_text, record.stack_info
+        record.exc_info, record.exc_text, record.stack_info = None, None, None
+        try:
+            line = super().format(record)
+        finally:
+            record.exc_info, record.exc_text, record.stack_info = saved
+        exc = saved[0][1] if saved[0] else None
+        if exc is not None:
+            first = next(iter(str(exc).splitlines()), "")
+            line += f" ({type(exc).__name__}: {first})" if first else f" ({type(exc).__name__})"
+        return line
+
+
 def _configure_logging(verbose: bool, log_file: Path | None) -> None:
-    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    console = logging.StreamHandler()
+    console.setFormatter(_OneLineFormatter(_LOG_FORMAT))
+    handlers: list[logging.Handler] = [console]
     if log_file is not None:
         log_file.parent.mkdir(parents=True, exist_ok=True)
         handlers.append(
@@ -75,9 +99,11 @@ def _configure_logging(verbose: bool, log_file: Path | None) -> None:
                 log_file, maxBytes=_LOG_MAX_BYTES, backupCount=_LOG_BACKUPS, encoding="utf-8"
             )
         )
+    # basicConfig gives the format only to handlers without a formatter: here,
+    # the file handler, which keeps full tracebacks.
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.INFO,
-        format=f"%(asctime)s {APP_NAME} %(levelname)s %(message)s",
+        format=_LOG_FORMAT,
         handlers=handlers,
         force=True,
     )

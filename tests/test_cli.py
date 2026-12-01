@@ -320,3 +320,37 @@ def test_dispatch_with_broken_settings_is_one_plain_sentence(tmp_path: Path) -> 
     message = str(caught.value)
     assert "\n" not in message and "Fix or delete it" in message
     assert "banana" not in message and "Invalid configuration" not in message
+
+
+def test_console_log_is_one_line_per_error_but_the_file_keeps_the_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The launcher window shows the console log; a traceback there reads as a
+    crash. The log file keeps everything for whoever debugs it."""
+    import logging
+
+    from selecta import APP_NAME
+    from selecta.cli import _configure_logging
+
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    log_file = tmp_path / "logs" / "app.log"
+    try:
+        _configure_logging(False, log_file)
+        try:
+            raise OSError("the drive went away\nsecond line")
+        except OSError:
+            logging.getLogger(f"{APP_NAME}.web").exception("POST /api/open-folder failed")
+        for handler in root.handlers:
+            handler.flush()
+        console = capsys.readouterr().err
+    finally:
+        for handler in root.handlers:
+            handler.close()
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+    assert "Traceback" not in console
+    assert console.count("\n") == 1
+    assert "POST /api/open-folder failed (OSError: the drive went away)" in console
+    logged = log_file.read_text(encoding="utf-8")
+    assert "Traceback (most recent call last)" in logged and "second line" in logged
