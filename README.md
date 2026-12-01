@@ -16,7 +16,7 @@ file's tags, and files it by name.
 It keeps its state in a local SQLite database and is **idempotent** — a run
 with nothing new to fetch does nothing at all.
 
-> ⚖️ **Use it responsibly.** selecta organises music; it grants no rights to
+> **Use it responsibly.** selecta organises music; it grants no rights to
 > any. A streaming subscription does not license downloads. Only fetch
 > recordings you're entitled to — ones you've bought, that are freely
 > licensed, or that the rights-holder shares. See [Legal](#legal--licensing).
@@ -47,23 +47,23 @@ including how to uninstall.
 
 ## Features
 
-- 🎵 **Watch playlists** — `selecta add <playlist url>`; every run re-reads them,
+- **Watch playlists** — `selecta add <playlist url>`; every run re-reads them,
   so new additions flow in. One-offs: `selecta enqueue <track url | "artist - title">`.
-- 🧠 **Deduplicated before it downloads** — every listed track is matched against
+- **Deduplicated before it downloads** — every listed track is matched against
   what you have by Spotify id, then ISRC, then artist + title. A song in five
   playlists is one file, downloaded once.
-- ⬇️ **One sockseek run per sync** — a CSV of exactly the missing tracks
+- **One sockseek run per sync** — a CSV of exactly the missing tracks
   (artist, title, album, length), never a playlist URL to second-guess.
-- 🎚️ **FLAC or 320 kbps MP3, nothing less** — every delivered MP3 is measured;
+- **FLAC or 320 kbps MP3, nothing less** — every delivered MP3 is measured;
   anything under 320 kbps is rejected and searched again next run.
-- 🏷️ **Spotify metadata in the file** — artist, title, album, ISRC and the
+- **Spotify metadata in the file** — artist, title, album, ISRC and the
   Spotify track id replace whatever the Soulseek peer tagged.
-- 🛠️ **Maintained** — delete one of its files and it's downloaded again while a
+- **Maintained** — delete one of its files and it's downloaded again while a
   playlist still lists it. `selecta prune` deletes tracks every playlist dropped.
-- 🙈 **Minds its own business** — only files selecta downloaded are ever touched.
+- **Minds its own business** — only files selecta downloaded are ever touched.
   Anything else in the library folder is ignored.
-- 📒 **History** — `selecta history` shows what arrived, left, or was replaced.
-- ⏱️ **Unattended** — browser UI (`selecta serve`), systemd/launchd units, Docker image.
+- **History** — `selecta history` shows what arrived, left, or was replaced.
+- **Unattended** — browser UI (`selecta serve`), systemd/launchd units, Docker image.
 
 ## How it works
 
