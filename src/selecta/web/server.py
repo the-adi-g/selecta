@@ -19,7 +19,7 @@ import re
 import secrets
 import threading
 from collections.abc import Callable, Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -28,7 +28,10 @@ from urllib.parse import unquote, urlparse
 from selecta import APP_NAME, __version__
 from selecta.config import AppPaths, load_secrets, load_watchlist, make_private
 from selecta.db import Database, TrackStatus
+from selecta.setup_flow import PostStatus, spotify_token_status
+from selecta.spotify_auth import run_auth_flow
 from selecta.web.runner import JobRunner
+from selecta.web.setup_api import SpotifyLogin, handle_setup
 
 if TYPE_CHECKING:
     from selecta.config import Secrets
@@ -177,6 +180,16 @@ class WebApp:
     token: str
     runner: JobRunner | None = None
     spotify: Callable[[Secrets], SpotifyAPI] = _default_spotify
+    auth_flow: Callable[..., tuple[str, str]] = run_auth_flow
+    setup_post: PostStatus = spotify_token_status
+    spotify_login: SpotifyLogin = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        # Late-bound through a lambda so replacing ``auth_flow`` after
+        # construction (as tests do) still takes effect.
+        self.spotify_login = SpotifyLogin(
+            self.paths.env_file, lambda *args, **kwargs: self.auth_flow(*args, **kwargs)
+        )
 
     # -- security --------------------------------------------------------- #
 
@@ -208,6 +221,12 @@ class WebApp:
             return _json(403, {"error": "cross-origin request rejected"})
 
         route = urlparse(path).path.rstrip("/") or "/"
+
+        if route == "/api/setup" or route.startswith("/api/setup/"):
+            if method != "GET" and not self._token_ok(headers):
+                return _json(403, {"error": "missing or invalid token"})
+            answer = handle_setup(self, method, route, body)
+            return answer or _json(404, {"error": f"no such endpoint: {route}"})
 
         if method == "GET":
             read = self._handle_read(route)

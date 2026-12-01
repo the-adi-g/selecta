@@ -21,6 +21,7 @@ _COVERED_BY = {
     "__init__": "test_app_name",  # APP_NAME and install_hint live there
     "web/runner": "test_web_runner",
     "web/server": "test_web_server",
+    "web/setup_api": "test_web_setup",
     "web/__init__": "test_web_runner",  # a lazy re-export shim, nothing of its own
 }
 
