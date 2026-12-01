@@ -178,11 +178,18 @@ def _xdg_dir(env_var: str, fallback: Path) -> Path:
     return base / APP_NAME
 
 
+def _windows_dir(env_var: str, fallback: Path) -> Path:
+    raw = os.environ.get(env_var)
+    return (Path(raw) if raw else fallback) / APP_NAME
+
+
 def default_config_dir() -> Path:
     """Per-user config directory, named after the app (XDG on Linux)."""
     home = Path.home()
     if sys.platform == "darwin":
         return home / "Library" / "Application Support" / APP_NAME
+    if sys.platform == "win32":
+        return _windows_dir("APPDATA", home / "AppData" / "Roaming")
     return _xdg_dir("XDG_CONFIG_HOME", home / ".config")
 
 
@@ -191,7 +198,18 @@ def default_data_dir() -> Path:
     home = Path.home()
     if sys.platform == "darwin":
         return home / "Library" / "Application Support" / APP_NAME
+    if sys.platform == "win32":
+        return _windows_dir("LOCALAPPDATA", home / "AppData" / "Local")
     return _xdg_dir("XDG_DATA_HOME", home / ".local" / "share")
+
+
+def make_private(path: Path) -> None:
+    """Restrict a file to its owner (0600). Best effort: a no-op where the
+    filesystem has no POSIX modes (Windows keeps per-user profile ACLs)."""
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
 
 
 @dataclass(frozen=True)

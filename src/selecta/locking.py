@@ -3,8 +3,8 @@
 
 from __future__ import annotations
 
-import fcntl
 import os
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -14,6 +14,37 @@ from selecta.config import AppPaths
 __all__ = ["AlreadyRunning", "pipeline_lock"]
 
 LOCK_FILENAME = "pipeline.lock"
+
+
+if sys.platform == "win32":
+    import msvcrt
+
+    def _try_lock(fd: int) -> bool:
+        # Locks one byte at the current position; the file is freshly opened
+        # in append mode so that is offset 0 for every contender.
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+
+    def _unlock(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _try_lock(fd: int) -> bool:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        return True
+
+    def _unlock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 class AlreadyRunning(RuntimeError):
@@ -39,9 +70,9 @@ def pipeline_lock(paths: AppPaths) -> Iterator[None]:
     writers on one SQLite file, so the pipeline is single-flight by
     construction rather than by convention.
 
-    Uses ``flock``, which the kernel releases when the holding process dies — a
-    crashed run therefore never strands the lock, which is the failure mode
-    that makes a plain "does the lockfile exist" check unusable.
+    Uses ``flock`` (``msvcrt.locking`` on Windows), which the OS releases when
+    the holding process dies — a crashed run therefore never strands the
+    lock, which is the failure mode that makes a plain "does the lockfile exist" check unusable.
 
     Raises :class:`AlreadyRunning`, carrying the holder's pid, if it is taken.
     """
@@ -49,12 +80,10 @@ def pipeline_lock(paths: AppPaths) -> Iterator[None]:
     lock_path = paths.data_dir / LOCK_FILENAME
     handle = lock_path.open("a+", encoding="utf-8")
     try:
-        try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        if not _try_lock(handle.fileno()):
             # Read the pid *after* failing to lock: the holder wrote it before
             # doing any work, so it is there to be read.
-            raise AlreadyRunning(_read_pid(lock_path)) from None
+            raise AlreadyRunning(_read_pid(lock_path))
         handle.seek(0)
         handle.truncate()
         handle.write(str(os.getpid()))
@@ -62,6 +91,6 @@ def pipeline_lock(paths: AppPaths) -> Iterator[None]:
         try:
             yield
         finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            _unlock(handle.fileno())
     finally:
         handle.close()

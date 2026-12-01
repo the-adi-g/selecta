@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -11,9 +14,12 @@ from selecta import APP_NAME
 from selecta.config import (
     ConfigError,
     Secrets,
+    default_config_dir,
+    default_data_dir,
     load_secrets,
     load_settings,
     load_watchlist,
+    make_private,
     resolve_paths,
 )
 
@@ -160,3 +166,19 @@ def test_only_flac_and_mp3_are_accepted_formats(tmp_path: Path) -> None:
     )
     with pytest.raises(ConfigError, match="preferred_format"):
         load_settings(tmp_path, env={})
+
+
+def test_windows_dirs_use_appdata(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    assert default_config_dir() == tmp_path / "Roaming" / APP_NAME
+    assert default_data_dir() == tmp_path / "Local" / APP_NAME
+
+
+def test_make_private_restricts_mode(tmp_path: Path) -> None:
+    p = tmp_path / "f"
+    p.write_text("x")
+    make_private(p)
+    if os.name == "posix":
+        assert stat.S_IMODE(p.stat().st_mode) == 0o600

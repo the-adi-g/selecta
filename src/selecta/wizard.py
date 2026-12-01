@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import get_args
@@ -11,7 +10,7 @@ from typing import get_args
 import yaml
 
 from selecta import APP_NAME
-from selecta.config import AppPaths, AudioFormat, ScheduleMode, Settings
+from selecta.config import AppPaths, AudioFormat, ScheduleMode, Settings, make_private
 
 __all__ = ["WizardIO", "run_wizard", "write_env"]
 
@@ -208,4 +207,4 @@ def write_env(path: Path, values: dict[str, str]) -> None:
     header = f"# {APP_NAME} secrets — never commit. Never pass these as CLI flags.\n"
     body = "\n".join(f"{key}={_env_value(value)}" for key, value in existing.items())
     path.write_text(header + body + "\n", encoding="utf-8")
-    os.chmod(path, 0o600)  # secrets must not be world-readable
+    make_private(path)  # secrets must not be world-readable
