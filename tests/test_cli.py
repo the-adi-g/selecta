@@ -57,7 +57,7 @@ def test_add_writes_watchlist_once(env: tuple[Path, Path, list[str]]) -> None:
     again = runner.invoke(app, [*flags, "add", URL])
     assert first.exit_code == 0 and "Watching" in first.output
     assert "1 playlist(s)" in again.output
-    assert URL in (config_dir / "watchlist.yaml").read_text()
+    assert URL in (config_dir / "watchlist.yaml").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("source", ["Bicep - Glue", "https://open.spotify.com/track/x"])

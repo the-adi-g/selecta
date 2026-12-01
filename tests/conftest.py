@@ -128,7 +128,8 @@ class FakeSockseek:
         output = Path(_arg(argv, "--output-dir"))
         index = Path(_arg(argv, "--index-path"))
         config = Path(_arg(argv, "--config")) if "--config" in argv else None
-        self.config_seen.append(config.read_text() if config and config.exists() else None)
+        seen = config.read_text(encoding="utf-8") if config and config.exists() else None
+        self.config_seen.append(seen)
         with Path(argv[1]).open(encoding="utf-8", newline="") as fh:
             rows = list(csv.DictReader(fh))
         self.requests.append(rows)

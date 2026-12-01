@@ -111,7 +111,7 @@ def test_wizard_writes_all_three_files(tmp_path: Path) -> None:
     assert settings.sync.preferred_format == "flac"
 
     # The generated file is self-documenting and points at extra sockseek config.
-    text = paths.settings_file.read_text()
+    text = paths.settings_file.read_text(encoding="utf-8")
     assert "Extra sockseek configuration goes here" in text
     assert "extra_args" in text
 
@@ -126,7 +126,7 @@ def test_wizard_secrets_go_only_to_env_and_are_private(tmp_path: Path) -> None:
     run_wizard(paths, io)
 
     # Secret is in .env, NOT in settings.yaml.
-    assert "hunter2" not in paths.settings_file.read_text()
+    assert "hunter2" not in paths.settings_file.read_text(encoding="utf-8")
     secrets = load_secrets(paths.env_file)
     assert secrets.slsk_user == "dj" and secrets.slsk_pass == "hunter2"
     # .env must be private (0600).
@@ -163,7 +163,7 @@ def test_wizard_env_merge_preserves_unmanaged_keys(tmp_path: Path) -> None:
         confirms={},
     )
     run_wizard(paths, io)
-    text = paths.env_file.read_text()
+    text = paths.env_file.read_text(encoding="utf-8")
     assert "SPOTIFY_REFRESH_TOKEN=keepme" in text  # unmanaged key survives
     assert "SLSK_USER=newuser" in text  # answered value wins
     # Spotify declined -> blank answers must not clobber (no existing value here, so blank ok)

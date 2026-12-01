@@ -226,7 +226,7 @@ def test_invocation_is_a_csv_of_songs_with_required_formats(tmp_path: Path) -> N
         secrets=Secrets(), output_dir=tmp_path / "out", index_path=tmp_path / "idx.csv",
     )
     argv = inv.argv
-    assert argv[:2] == ["/bin/sockseek", str(tmp_path / "req.csv")]
+    assert argv[:2] == [str(Path("/bin/sockseek")), str(tmp_path / "req.csv")]
     assert argv[argv.index("--input-type") + 1] == "csv"
     assert argv[argv.index("--format") + 1] == "flac,mp3"  # never WAV/AIFF/AAC
     assert argv[argv.index("--pref-format") + 1] == "flac"

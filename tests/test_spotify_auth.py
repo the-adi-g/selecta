@@ -88,7 +88,7 @@ def test_cli_spotify_auth_merges_env(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(auth_mod, "run_auth_flow", fake_flow)
     result = runner.invoke(app, [*flags, "spotify-auth"])
     assert result.exit_code == 0, result.output
-    text = (config / ".env").read_text()
+    text = (config / ".env").read_text(encoding="utf-8")
     assert "SPOTIFY_REFRESH_TOKEN=rt-new" in text
     assert "SLSK_USER=me" in text  # merge preserved unmanaged keys
     if os.name == "posix":

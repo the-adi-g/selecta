@@ -101,7 +101,7 @@ def test_library_path_strips_stray_whitespace() -> None:
     from selecta.config import Settings
 
     settings = Settings.model_validate({"library": {"path": "/music/lib "}})
-    assert str(settings.library.path) == "/music/lib"
+    assert settings.library.path == Path("/music/lib")
 
 
 def test_watchlist_loads_entries(config_dir: Path) -> None:

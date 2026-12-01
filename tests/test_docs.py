@@ -8,20 +8,20 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_license_is_full_agpl() -> None:
-    text = (ROOT / "LICENSE").read_text()
+    text = (ROOT / "LICENSE").read_text(encoding="utf-8")
     assert "GNU AFFERO GENERAL PUBLIC LICENSE" in text
     assert "Version 3" in text
 
 
 def test_readme_covers_required_sections() -> None:
-    text = (ROOT / "README.md").read_text()
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
     for needle in ("Legal & licensing", "AGPL-3.0", "Prerequisites", "CLI reference",
                    "guide", "320 kbps", "What selecta owns"):
         assert needle in text, needle
 
 
 def test_licenses_file_records_the_subprocess_tools() -> None:
-    text = (ROOT / "LICENSES.md").read_text()
+    text = (ROOT / "LICENSES.md").read_text(encoding="utf-8")
     assert "AGPL-3.0" in text
     assert "sockseek" in text  # subprocess tool recorded
 
@@ -33,11 +33,11 @@ def test_docs_pages_exist_with_headings() -> None:
         "docs/troubleshooting.md": "# Troubleshooting",
     }
     for rel, heading in pages.items():
-        assert (ROOT / rel).read_text().startswith(heading), rel
+        assert (ROOT / rel).read_text(encoding="utf-8").startswith(heading), rel
 
 
 def test_future_holds_removed_features() -> None:
-    text = (ROOT / "FUTURE.md").read_text()
+    text = (ROOT / "FUTURE.md").read_text(encoding="utf-8")
     for needle in ("Telegram", "Audio analysis", "M3U"):
         assert needle in text, needle
 
@@ -50,7 +50,7 @@ def test_superseded_docs_are_gone() -> None:
 
 
 def test_readme_points_non_coders_at_the_release_zips() -> None:
-    text = (ROOT / "README.md").read_text()
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "Not a coder? Start here" in text
     assert "https://github.com/the-adi-g/selecta/releases/latest" in text
     # Near the top: before the feature list a newcomer would scroll past.
@@ -59,9 +59,9 @@ def test_readme_points_non_coders_at_the_release_zips() -> None:
 
 
 def test_licenses_file_records_uv_as_fetched_not_bundled() -> None:
-    text = (ROOT / "LICENSES.md").read_text()
+    text = (ROOT / "LICENSES.md").read_text(encoding="utf-8")
     assert "**uv**" in text and "MIT OR Apache-2.0" in text
 
 
 def test_future_records_moving_the_library() -> None:
-    assert "Move library folder" in (ROOT / "FUTURE.md").read_text()
+    assert "Move library folder" in (ROOT / "FUTURE.md").read_text(encoding="utf-8")

@@ -59,7 +59,7 @@ def zips(tmp_path: Path) -> dict[str, Path]:
     wheel = src / WHEEL_NAME
     wheel.write_bytes(b"not really a wheel")
     constraints = src / "constraints.txt"
-    constraints.write_text("typer==0.27.1\n")
+    constraints.write_bytes(b"typer==0.27.1\n")
     built = br.build_release(tmp_path / "dist", wheel, constraints, VERSION)
     by_os = {p.name.removeprefix(f"{APP_NAME}-").removesuffix(".zip"): p for p in built}
     assert set(by_os) == {"mac", "windows"}
@@ -285,10 +285,10 @@ def _run_pressing_one_key(
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
-            pytest.fail(f"launcher hung waiting for a key:\n{out.read_text()}")
+            pytest.fail(f"launcher hung waiting for a key:\n{out.read_text(encoding='utf-8')}")
         finally:
             proc.stdin.close()
-    return code, out.read_text()
+    return code, out.read_text(encoding="utf-8")
 
 
 # Everything the launcher, the fakes and the fake installer call. PATH holds
@@ -346,7 +346,7 @@ class Launch:
         )
 
     def calls(self) -> list[str]:
-        return self.log.read_text().splitlines() if self.log.exists() else []
+        return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
 
 
 @pytest.fixture

@@ -29,7 +29,7 @@ _COVERED_BY = {
 
 def _source_modules() -> list[str]:
     return sorted(
-        str(path.relative_to(SRC).with_suffix("")) for path in SRC.rglob("*.py")
+        path.relative_to(SRC).with_suffix("").as_posix() for path in SRC.rglob("*.py")
     )
 
 

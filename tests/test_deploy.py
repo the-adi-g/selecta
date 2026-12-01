@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_compose_parses_and_mounts_config_and_data() -> None:
-    data = yaml.safe_load((ROOT / "docker" / "docker-compose.yml").read_text())
+    data = yaml.safe_load((ROOT / "docker" / "docker-compose.yml").read_text(encoding="utf-8"))
     svc = data["services"]["selecta"]
     volumes = " ".join(svc["volumes"])
     assert "/config" in volumes and "/data" in volumes
@@ -23,14 +23,14 @@ def test_compose_parses_and_mounts_config_and_data() -> None:
 
 
 def test_dockerfile_installs_the_package_and_entrypoint() -> None:
-    text = (ROOT / "docker" / "Dockerfile").read_text()
+    text = (ROOT / "docker" / "Dockerfile").read_text(encoding="utf-8")
     assert 'ENTRYPOINT ["selecta"]' in text
     assert "pip install ." in text
 
 
 def test_systemd_units_exist() -> None:
     assert (ROOT / "deploy" / "selecta.service").exists()
-    timer = (ROOT / "deploy" / "selecta.timer").read_text()
+    timer = (ROOT / "deploy" / "selecta.timer").read_text(encoding="utf-8")
     assert "OnUnitActiveSec" in timer
 
 
