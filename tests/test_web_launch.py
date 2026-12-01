@@ -5,6 +5,7 @@ No real browser, no real server socket, no real waiting: every seam is faked.
 
 from __future__ import annotations
 
+import socket
 import threading
 import urllib.error
 from pathlib import Path
@@ -14,11 +15,10 @@ import pytest
 
 from selecta import APP_NAME
 from selecta.config import AppPaths, ScheduleSettings, load_settings
-from selecta.locking import AlreadyRunning
 from selecta.web import launch
 from selecta.web.launch import PORT_BUSY, app_url, probe, run_app, start_periodic
 from selecta.web.runner import JobState
-from selecta.web.server import load_or_create_token
+from selecta.web.server import WebApp, load_or_create_token
 from selecta.wizard import write_settings
 
 
@@ -63,15 +63,34 @@ def test_fetch_json_maps_urllib_failures(monkeypatch: pytest.MonkeyPatch) -> Non
     def refused(*_a: object, **_k: object) -> object:
         raise urllib.error.URLError(ConnectionRefusedError(61, "refused"))
 
-    monkeypatch.setattr(launch.urllib.request, "urlopen", refused)
+    monkeypatch.setattr(launch, "_open", refused)
     with pytest.raises(ConnectionRefusedError):
         launch._fetch_json("http://127.0.0.1:1/api/health")
 
     def http_404(*_a: object, **_k: object) -> object:
         raise urllib.error.HTTPError("u", 404, "nope", {}, None)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(launch.urllib.request, "urlopen", http_404)
+    monkeypatch.setattr(launch, "_open", http_404)
     assert launch._fetch_json("http://127.0.0.1:1/api/health") is None
+
+
+def test_probe_goes_straight_to_loopback_not_through_a_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for var in ("http_proxy", "HTTP_PROXY"):
+        monkeypatch.setenv(var, "http://proxy.invalid:3128")
+    for var in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+    dialled: list[tuple[object, object]] = []
+
+    def refuse(address: object, timeout: object = None, *_a: object, **_k: object) -> object:
+        dialled.append((address, timeout))
+        raise ConnectionRefusedError(61, "Connection refused")
+
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    assert probe(8765) == "free"
+    # Straight to us, and patient enough for a slow refusal on Windows.
+    assert dialled == [(("127.0.0.1", 8765), 5.0)]
 
 
 def test_app_url_carries_the_token() -> None:
@@ -172,26 +191,45 @@ def test_a_configured_app_serves_opens_and_fetches_once(tmp_path: Path) -> None:
     assert said[0] == f"{APP_NAME} is running in your browser. Close this window to stop it."
 
 
+class Capture:
+    """A bind seam that keeps the WebApp, so a test can inspect its runner."""
+
+    def __init__(self) -> None:
+        self.app: WebApp | None = None
+
+    def __call__(self, app: WebApp, _host: str, _port: int) -> FakeServer:
+        self.app = app
+        return FakeServer()
+
+    def runner_state(self) -> str:
+        assert self.app is not None and self.app.runner is not None
+        self.app.runner.wait(5)  # a started job has finished before we look
+        return self.app.runner.state().status
+
+
 def test_fetch_on_open_can_be_turned_off(tmp_path: Path) -> None:
     paths = _paths(tmp_path)
     _configure(paths, fetch_on_open=False)
     steps: list[str] = []
+    bind = Capture()
     run_app(
         paths, 8765, steps.append, say=lambda _m: None, probe_port=lambda _p: "free",
-        open_browser=lambda _u: None, bind=lambda *_a: FakeServer(), ready=lambda: True,
+        open_browser=lambda _u: None, bind=bind, ready=lambda: True,
     )
-    assert steps == []
+    assert bind.runner_state() == "idle" and steps == []
 
 
 def test_an_unconfigured_app_opens_without_fetching(tmp_path: Path) -> None:
     steps: list[str] = []
     opened: list[str] = []
+    bind = Capture()
     code = run_app(
         _paths(tmp_path), 8765, steps.append, say=lambda _m: None,
         probe_port=lambda _p: "free", open_browser=opened.append,
-        bind=lambda *_a: FakeServer(), ready=lambda: False,
+        bind=bind, ready=lambda: False,
     )
-    assert code == 0 and len(opened) == 1 and steps == []
+    assert code == 0 and len(opened) == 1
+    assert bind.runner_state() == "idle" and steps == []
 
 
 def test_ctrl_c_stops_cleanly(tmp_path: Path) -> None:
@@ -238,6 +276,8 @@ class FakeStop(threading.Event):
 
 
 class FakeRunner:
+    """Records every try_start; ``on_start`` may return False to refuse one."""
+
     def __init__(self, status: str = "idle", on_start: Any = None) -> None:
         self.status = status
         self.started: list[tuple[str, float]] = []
@@ -247,10 +287,11 @@ class FakeRunner:
     def state(self) -> JobState:
         return JobState(status=self.status)
 
-    def start(self, step: str) -> None:
+    def try_start(self, step: str) -> bool:
         self.started.append((step, self.clock.now if self.clock else 0.0))
         if self.on_start is not None:
-            self.on_start()
+            return self.on_start() is not False
+        return True
 
 
 def _drive(runner: FakeRunner, *, interval: Any, ready: Any, waits: int) -> FakeStop:
@@ -285,7 +326,7 @@ def test_periodic_never_fetches_before_setup_is_done() -> None:
 
 
 def test_periodic_fetches_as_soon_as_setup_finishes() -> None:
-    answers = iter([False, False, True])
+    answers = iter([False, False, False, True])  # launch, 60 s, 120 s, 180 s
     runner = FakeRunner()
     _drive(runner, interval=lambda: 1000.0, ready=lambda: next(answers, True), waits=3)
     assert [t for _s, t in runner.started] == [180.0]
@@ -315,13 +356,48 @@ def test_periodic_wakes_promptly_when_stopped() -> None:
     assert len(stop.timeouts) == 1 and runner.started == []
 
 
+def test_periodic_fetches_when_setup_finishes_before_the_first_wake() -> None:
+    answers = iter([False])  # unconfigured at launch, configured by the first wake
+    runner = FakeRunner()
+    _drive(runner, interval=lambda: 6 * 3600.0, ready=lambda: next(answers, True), waits=3)
+    assert [t for _s, t in runner.started] == [60.0]
+
+
+def test_periodic_survives_a_failing_settings_read() -> None:
+    calls = {"n": 0}
+
+    def flaky() -> bool:
+        calls["n"] += 1
+        if calls["n"] == 2:  # the first wake: e.g. .env unreadable mid-write
+            raise OSError("settings unreadable")
+        return True
+
+    runner = FakeRunner()
+    _drive(runner, interval=lambda: 100.0, ready=flaky, waits=4)
+    assert [t for _s, t in runner.started] == [100.0, 200.0]
+
+
+def test_periodic_survives_a_failing_interval_read() -> None:
+    calls = {"n": 0}
+
+    def flaky() -> float:
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad byte")
+        return 100.0
+
+    runner = FakeRunner()
+    _drive(runner, interval=flaky, ready=lambda: True, waits=4)
+    # The failed read costs one poll (fallback interval); the timer carries on.
+    assert [t for _s, t in runner.started] == [120.0, 220.0]
+
+
 def test_periodic_survives_a_cli_run_holding_the_lock() -> None:
     calls = {"n": 0}
 
-    def busy() -> None:
+    def busy() -> bool:
         calls["n"] += 1
-        if calls["n"] == 1:
-            raise AlreadyRunning("another run is in progress")
+        return calls["n"] != 1  # the first attempt finds the lock taken
 
     runner = FakeRunner(on_start=busy)
     _drive(runner, interval=lambda: 100.0, ready=lambda: True, waits=4)

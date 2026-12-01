@@ -79,6 +79,8 @@ _STREAM = b"<sse>"
 
 Response = tuple[int, dict[str, str], bytes]
 
+_BUSY = "A music check is already in progress. Wait for it to finish, then try again."
+
 
 def new_token() -> str:
     """A fresh random secret. Never logged; persisted only by load_or_create_token."""
@@ -331,8 +333,8 @@ class WebApp:
                 self.runner.start(step)
             except ValueError as exc:
                 return _json(400, {"error": str(exc)})
-            except AlreadyRunning as exc:
-                return _json(409, {"error": str(exc)})
+            except AlreadyRunning:
+                return _json(409, {"error": _BUSY})
             return _json(202, {"step": step})
 
         if method == "POST" and route == "/api/open-folder":

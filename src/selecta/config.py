@@ -353,7 +353,7 @@ def load_schedule(config_dir: Path) -> ScheduleSettings:
     """
     try:
         return load_settings(config_dir).schedule
-    except ConfigError:
+    except (ConfigError, OSError, UnicodeDecodeError):
         return ScheduleSettings()
 
 

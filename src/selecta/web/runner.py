@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import queue
 import threading
 from collections import deque
@@ -12,7 +13,7 @@ from dataclasses import dataclass
 
 from selecta import APP_NAME
 from selecta.config import AppPaths
-from selecta.locking import pipeline_lock
+from selecta.locking import AlreadyRunning, pipeline_lock
 
 __all__ = ["STEP_NAMES", "JobRunner", "JobState", "LogBuffer"]
 
@@ -89,6 +90,9 @@ class JobRunner:
         self._runner = runner
         self._state = JobState(status="idle")
         self._lock = threading.Lock()
+        # Serialises check-then-start, so a click and a timer tick can't both
+        # pass the check and have the loser overwrite the state with "failed".
+        self._start_lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self.logs = LogBuffer()
         self._attach_logging()
@@ -116,18 +120,33 @@ class JobRunner:
             self._state = state
 
     def start(self, step: str) -> None:
-        """Begin ``step``. Raises AlreadyRunning if the pipeline lock is held."""
+        """Begin ``step``. Raises AlreadyRunning if a job is already running here
+        or another process holds the pipeline lock."""
         if step not in STEP_NAMES:
             raise ValueError(f"unknown step: {step!r}")
-        # Probe the lock on the caller's thread so the HTTP layer can answer
-        # 409 synchronously, rather than reporting success and failing later
-        # somewhere the browser would never see it.
-        with pipeline_lock(self._paths):
-            pass
-        self._set(JobState(status="running", step=step))
-        thread = threading.Thread(target=self._run, args=(step,), daemon=True)
-        self._thread = thread
-        thread.start()
+        with self._start_lock:
+            if self.state().status == "running":
+                raise AlreadyRunning(os.getpid())
+            # Probe the lock on the caller's thread so the HTTP layer can answer
+            # 409 synchronously, rather than reporting success and failing later
+            # somewhere the browser would never see it.
+            with pipeline_lock(self._paths):
+                pass
+            self._set(JobState(status="running", step=step))
+            thread = threading.Thread(target=self._run, args=(step,), daemon=True)
+            self._thread = thread
+            thread.start()
+
+    def try_start(self, step: str) -> bool:
+        """Begin ``step`` unless a run is already going (here or elsewhere).
+
+        Atomic: of two concurrent callers, exactly one gets True.
+        """
+        try:
+            self.start(step)
+        except AlreadyRunning:
+            return False
+        return True
 
     def _run(self, step: str) -> None:
         try:

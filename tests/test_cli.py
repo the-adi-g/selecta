@@ -306,3 +306,17 @@ def test_serve_starts_without_settings(
     flags = ["--config", str(tmp_path / "nope"), "--data", str(tmp_path / "d")]
     result = runner.invoke(app, [*flags, "serve"])
     assert result.exit_code == 0 and served
+
+
+def test_dispatch_with_broken_settings_is_one_plain_sentence(tmp_path: Path) -> None:
+    from selecta.cli import AppContext, _make_dispatch
+
+    paths = resolve_paths(tmp_path / "config", tmp_path / "data")
+    paths.config_dir.mkdir(parents=True)
+    paths.settings_file.write_text("schedule:\n  mode: banana\n", encoding="utf-8")
+    dispatch = _make_dispatch(AppContext(paths=paths, verbose=False))
+    with pytest.raises(RuntimeError) as caught:
+        dispatch("run")
+    message = str(caught.value)
+    assert "\n" not in message and "Fix or delete it" in message
+    assert "banana" not in message and "Invalid configuration" not in message

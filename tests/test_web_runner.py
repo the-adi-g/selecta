@@ -95,3 +95,53 @@ def test_pipeline_logs_reach_a_subscriber(tmp_path: Path) -> None:
 
 def test_every_named_step_is_known() -> None:
     assert set(STEP_NAMES) == {"run", "sync", "ingest", "dedup"}
+
+
+def test_try_start_is_atomic_under_concurrent_callers(tmp_path: Path) -> None:
+    release = threading.Event()
+    calls: list[str] = []
+
+    def slow(step: str) -> None:
+        calls.append(step)
+        release.wait(5)
+
+    runner = JobRunner(_paths(tmp_path), slow)
+    barrier = threading.Barrier(8)
+    results: list[bool] = []
+
+    def contend() -> None:
+        barrier.wait(5)
+        results.append(runner.try_start("run"))
+
+    threads = [threading.Thread(target=contend) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    release.set()
+    runner.wait(5)
+    assert results.count(True) == 1 and len(results) == 8
+    assert calls == ["run"]
+    assert runner.state().status == "finished"
+
+
+def test_starting_while_a_job_runs_is_refused_without_touching_its_state(
+    tmp_path: Path,
+) -> None:
+    release = threading.Event()
+    runner = JobRunner(_paths(tmp_path), lambda _step: release.wait(5) and None)
+    runner.start("run")
+    with pytest.raises(AlreadyRunning):
+        runner.start("dedup")
+    assert runner.try_start("sync") is False
+    assert runner.state().status == "running" and runner.state().step == "run"
+    release.set()
+    runner.wait(5)
+    assert runner.state().status == "finished"
+
+
+def test_try_start_is_false_when_another_process_holds_the_lock(tmp_path: Path) -> None:
+    runner = JobRunner(_paths(tmp_path), lambda _step: None)
+    with pipeline_lock(runner._paths):
+        assert runner.try_start("run") is False
+    assert runner.state().status == "idle"

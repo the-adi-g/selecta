@@ -179,6 +179,26 @@ def test_starting_a_job_while_locked_is_409(tmp_path: Path) -> None:
         status, payload = _post(app, "/api/jobs/ingest", {})
     assert status == 409
     assert isinstance(payload, dict) and "already in progress" in payload["error"]
+    assert "pid" not in payload["error"]
+
+
+def test_starting_a_job_while_one_runs_here_is_a_plain_409(tmp_path: Path) -> None:
+    import threading
+
+    from selecta.web.runner import JobRunner
+
+    release = threading.Event()
+    app = _app(tmp_path)
+    app.runner = JobRunner(app.paths, lambda _step: release.wait(5) and None)
+    first, _ = _post(app, "/api/jobs/run", {})
+    second, payload = _post(app, "/api/jobs/run", {})
+    release.set()
+    app.runner.wait(5)
+    assert (first, second) == (202, 409)
+    assert payload == {
+        "error": "A music check is already in progress. Wait for it to finish, then try again."
+    }
+    assert app.runner.state().status == "finished"
 
 
 def test_adding_a_watchlist_source(tmp_path: Path) -> None:

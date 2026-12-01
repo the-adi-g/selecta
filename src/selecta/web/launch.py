@@ -16,11 +16,10 @@ import urllib.error
 import urllib.request
 import webbrowser
 from collections.abc import Callable
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, TypeVar
 
 from selecta import APP_NAME
 from selecta.config import AppPaths, load_schedule
-from selecta.locking import AlreadyRunning
 from selecta.setup_flow import setup_status
 from selecta.web.runner import JobRunner, JobState
 from selecta.web.server import WebApp, load_or_create_token, make_server
@@ -35,12 +34,24 @@ PORT_BUSY = (
 )
 
 _HOST = "127.0.0.1"
-_PROBE_TIMEOUT_S = 2.0
+# Generous: on Windows a refused loopback connect can take about a second
+# (SYN retries), and a timeout reads as "another program" and refuses to start.
+_PROBE_TIMEOUT_S = 5.0
 # How often the timer looks up from its wait: a shortened interval, finished
 # setup, or a stop request is noticed within this, never a whole interval late.
 _POLL_S = 60.0
 
 _log = logging.getLogger(APP_NAME)
+
+
+def _open(url: str) -> bytes:
+    """GET ``url`` directly. Never via the user's HTTP proxy: urlopen's default
+    opener would send this loopback probe to it, and the proxy's answer would
+    be mistaken for whoever holds the port."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(url, timeout=_PROBE_TIMEOUT_S) as response:
+        body: bytes = response.read()
+    return body
 
 
 def _fetch_json(url: str) -> dict[str, Any] | None:
@@ -50,8 +61,7 @@ def _fetch_json(url: str) -> dict[str, Any] | None:
     failure means *something* holds the port, so it propagates as-is.
     """
     try:
-        with urllib.request.urlopen(url, timeout=_PROBE_TIMEOUT_S) as response:  # noqa: S310
-            body = response.read()
+        body = _open(url)
     except urllib.error.HTTPError:
         return None  # an HTTP server, just not ours
     except urllib.error.URLError as exc:
@@ -86,20 +96,29 @@ def app_url(port: int, token: str) -> str:
 
 class _Runner(Protocol):
     def state(self) -> JobState: ...
-    def start(self, step: str) -> None: ...
+    def try_start(self, step: str) -> bool: ...
 
 
 def _try_fetch(runner: _Runner, why: str) -> None:
     """Start a full run unless one is already going. Never raises."""
-    if runner.state().status == "running":
-        _log.debug("skipping %s fetch: a job is already running", why)
-        return
     try:
-        runner.start("run")
-    except AlreadyRunning:
-        _log.info("skipping %s fetch: another run is in progress", why)
+        # The state check is a cheap early out; try_start is the atomic one.
+        if runner.state().status == "running" or not runner.try_start("run"):
+            _log.info("skipping the %s fetch: a run is already in progress", why)
     except Exception:  # noqa: BLE001 - the timer must outlive one bad start
         _log.exception("couldn't start the %s fetch", why)
+
+
+_FALLBACK_S = 360 * 60.0
+_T = TypeVar("_T")
+
+
+def _safely(read: Callable[[], _T], *, default: _T) -> _T:
+    try:
+        return read()
+    except Exception:  # noqa: BLE001 - logged; the timer carries on
+        _log.exception("the new-music timer couldn't read its settings")
+        return default
 
 
 def start_periodic(
@@ -119,19 +138,27 @@ def start_periodic(
     away. A due fetch is skipped, not queued, while a job is running.
     """
 
+    # Read on the caller's thread, before the timer starts, so setup that
+    # finishes before the first wake-up still counts as "just finished".
+    launched_ready = _safely(ready, default=False)
+
     def loop() -> None:
         last = clock()
-        was_ready: bool | None = None
+        was_ready = launched_ready
         while True:
-            remaining = last + interval_s() - clock()
+            remaining = last + _safely(interval_s, default=_FALLBACK_S) - clock()
             if stop.wait(min(remaining, poll_s) if remaining > 0 else poll_s):
                 return
-            is_ready = ready()
-            just_finished_setup = is_ready and was_ready is False
-            was_ready = is_ready
-            if not is_ready:
-                continue
-            if not just_finished_setup and clock() - last < interval_s():
+            try:
+                is_ready = ready()
+                just_finished_setup = is_ready and not was_ready
+                was_ready = is_ready
+                if not is_ready:
+                    continue
+                if not just_finished_setup and clock() - last < interval_s():
+                    continue
+            except Exception:  # noqa: BLE001 - a bad read must not kill the timer
+                _log.exception("the new-music timer hit a problem; it will try again")
                 continue
             last = clock()
             _try_fetch(runner, "scheduled")
@@ -190,7 +217,7 @@ def run_app(
     say(f"{APP_NAME} is running in your browser. Close this window to stop it.")
     say(f"If the browser didn't open, go to {url}")
     open_browser(url)
-    if load_schedule(paths.config_dir).fetch_on_open and ready():
+    if load_schedule(paths.config_dir).fetch_on_open and _safely(ready, default=False):
         _try_fetch(runner, "on-open")
     stop = threading.Event()
     start_periodic(

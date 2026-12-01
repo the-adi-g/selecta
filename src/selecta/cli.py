@@ -543,9 +543,10 @@ def _make_dispatch(app_ctx: AppContext) -> Callable[[str], None]:
         try:
             settings = load_settings(app_ctx.paths.config_dir)
         except ConfigError as exc:
+            _log.error("%s", exc)  # the details, for the log pane
             raise RuntimeError(
-                f"Your settings file has a problem ({app_ctx.paths.settings_file}). "
-                f"Fix or delete it, then try again.\n{exc}"
+                f"Your settings file has a mistake in it ({app_ctx.paths.settings_file}). "
+                "Fix or delete it, then try again."
             ) from exc
         pipeline_ctx = _context(app_ctx, settings)
         with Database.open(app_ctx.paths.db_path) as db:
