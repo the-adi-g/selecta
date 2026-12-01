@@ -113,18 +113,25 @@ class SpotifyLogin:
             raise SetupError(state["message"])
         raise SetupError("Spotify login didn't start. Try again.")
 
-    def replace_app(self, store: Callable[[], bool]) -> bool:
-        """Run ``store`` (which saves a new Spotify app) and forget any login
-        started for the previous one, so it is neither rejoined nor, if it
-        finishes late, saved over the new app. Returns what ``store`` returns.
+    def replace_app(self, client_id: str, store: Callable[[], bool]) -> bool:
+        """Run ``store`` (which saves the Spotify app ``client_id``); returns
+        what ``store`` returns.
+
+        A login started for a *different* app is forgotten, so it is neither
+        rejoined nor, if it finishes late, saved over the new one. Re-saving
+        the same app (say, after fixing its Redirect URI) keeps a waiting
+        login, so the next start rejoins it instead of colliding with its
+        listener on the callback port.
 
         Holds the lock across ``store`` so a late login can't write its token
         between the app changing and the attempt being forgotten.
         """
         with self._lock:
+            previous = load_secrets(self._env_file).spotify_client_id
             result = store()
-            self._attempt = None
-            self._state, self._message = "idle", ""
+            if previous != client_id.strip():
+                self._attempt = None
+                self._state, self._message = "idle", ""
         return result
 
     def wait(self, timeout: float | None = None) -> bool:
@@ -195,7 +202,7 @@ def _post(app: WebApp, route: str, payload: dict[str, Any]) -> Response | None:
         # Verified before taking the login lock: it is a network call.
         verify_spotify_app(client_id, client_secret, post=app.setup_post)
         login_required = app.spotify_login.replace_app(
-            lambda: store_spotify_app(paths, client_id, client_secret)
+            client_id, lambda: store_spotify_app(paths, client_id, client_secret)
         )
         return _json(200, {"ok": True, "login_required": login_required})
 

@@ -327,3 +327,35 @@ def test_a_login_waiting_for_the_old_app_is_not_rejoined_or_saved(app: WebApp) -
     assert old_attempt.done.wait(timeout=5)
     assert load_secrets(app.paths.env_file).spotify_refresh_token == "rt-new-id"
     assert app.spotify_login.state()["state"] == "ok"
+
+
+def test_resaving_the_same_spotify_app_keeps_a_waiting_login(app: WebApp) -> None:
+    """The commonest mistake: Spotify says "Invalid redirect URI", the user goes
+    Back and saves the same app again. The waiting login (and its listener on
+    the callback port) must be rejoined, not orphaned."""
+    _with_spotify_app(app)
+    release = threading.Event()
+    listeners: list[str] = []
+
+    def waiter(expected_state: str) -> tuple[str, str]:
+        listeners.append(expected_state)
+        assert release.wait(timeout=5)
+        return "c0de", expected_state
+
+    app.auth_flow = partial(
+        run_auth_flow,
+        code_waiter=waiter,
+        exchanger=lambda _code, _secrets: {"refresh_token": "rt-same"},
+    )
+    first = _call(app, "POST", "/api/setup/spotify-login")
+    same_app = {"client_id": "id", "client_secret": "s"}
+    assert _call(app, "POST", "/api/setup/spotify-app", same_app) == (
+        200, {"ok": True, "login_required": True}
+    )
+    assert _call(app, "GET", "/api/setup/spotify-login", token=None)[1]["state"] == "waiting"
+    assert _call(app, "POST", "/api/setup/spotify-login") == first
+    assert len(listeners) == 1
+
+    release.set()
+    assert app.spotify_login.wait(timeout=5)
+    assert load_secrets(app.paths.env_file).spotify_refresh_token == "rt-same"
