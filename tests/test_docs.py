@@ -47,3 +47,20 @@ def test_superseded_docs_are_gone() -> None:
                 "docs/architecture.md", "docs/ingestion.md", "docs/rekordbox.md",
                 "docs/analysis.md"):
         assert not (ROOT / rel).exists(), rel
+
+
+def test_readme_points_non_coders_at_the_release_zips() -> None:
+    text = (ROOT / "README.md").read_text()
+    assert "Not a coder? Start here" in text
+    assert "https://github.com/the-adi-g/selecta/releases/latest" in text
+    # Near the top: before the feature list a newcomer would scroll past.
+    assert text.index("Not a coder? Start here") < text.index("## Features")
+
+
+def test_licenses_file_records_uv_as_fetched_not_bundled() -> None:
+    text = (ROOT / "LICENSES.md").read_text()
+    assert "**uv**" in text and "MIT OR Apache-2.0" in text
+
+
+def test_future_records_moving_the_library() -> None:
+    assert "Move library folder" in (ROOT / "FUTURE.md").read_text()

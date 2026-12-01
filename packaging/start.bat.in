@@ -1,0 +1,74 @@
+@echo off
+rem Double-click launcher for @APP_NAME@ @VERSION@ on Windows.
+rem
+rem 1. Finds uv (a small, free Python tool manager), installing it into
+rem    %USERPROFILE%\.local\bin if it's missing. No admin rights needed.
+rem 2. Installs @APP_NAME@ from the app folder next to this file, unless this
+rem    exact version is already installed.
+rem 3. Starts @APP_NAME@, which opens in your browser.
+rem
+rem Safe to run again and again: steps already done are skipped.
+rem Labels and goto instead of ( ) blocks: a folder name with brackets in it,
+rem like "Downloads (1)", would break a block.
+setlocal EnableExtensions DisableDelayedExpansion
+title @APP_NAME@
+cd /d "%~dp0"
+if errorlevel 1 goto fail
+
+if not exist "app\constraints.txt" goto not_extracted
+set "WHEEL="
+for %%W in ("app\*.whl") do set "WHEEL=%%~fW"
+if not defined WHEEL goto not_extracted
+
+set "UV="
+for %%U in (uv.exe) do set "UV=%%~$PATH:U"
+if defined UV goto have_uv
+if exist "%USERPROFILE%\.local\bin\uv.exe" set "UV=%USERPROFILE%\.local\bin\uv.exe"
+if defined UV goto have_uv
+
+echo Installing uv, a small helper @APP_NAME@ needs. This happens only once...
+set "UV_NO_MODIFY_PATH=1"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/@UV_VERSION@/install.ps1 | iex"
+if errorlevel 1 goto fail
+set "UV_NO_MODIFY_PATH="
+set "UV=%USERPROFILE%\.local\bin\uv.exe"
+if not exist "%UV%" goto fail
+
+:have_uv
+set "BIN_DIR="
+for /f "usebackq delims=" %%D in (`call "%UV%" tool dir --bin`) do set "BIN_DIR=%%D"
+if not defined BIN_DIR goto fail
+set "APP=%BIN_DIR%\@APP_NAME@.exe"
+
+rem "uv tool list" prints a line "NAME vVERSION" for each installed tool.
+"%UV%" tool list 2>nul | findstr /l /x /c:"@APP_NAME@ v@VERSION@" >nul
+if errorlevel 1 goto install
+if not exist "%APP%" goto install
+goto run
+
+:install
+echo Setting up @APP_NAME@ @VERSION@. The first time this takes a few minutes...
+"%UV%" tool install --quiet --force --python 3.12 -c "app\constraints.txt" "%WHEEL%"
+if errorlevel 1 goto fail
+if not exist "%APP%" goto fail
+
+:run
+"%APP%" app
+if errorlevel 1 goto app_failed
+exit /b 0
+
+:app_failed
+echo.
+pause
+exit /b 1
+
+:not_extracted
+echo The app folder is missing. Right-click the @APP_NAME@ zip, choose "Extract All", then double-click "Start @APP_NAME@.bat" in the extracted folder.
+pause
+exit /b 1
+
+:fail
+echo.
+echo Something went wrong setting up @APP_NAME@. Send a screenshot of this window to whoever gave you @APP_NAME@.
+pause
+exit /b 1

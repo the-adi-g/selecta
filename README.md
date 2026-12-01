@@ -23,6 +23,26 @@ with nothing new to fetch does nothing at all.
 
 New here? `selecta guide` walks you through it.
 
+## Not a coder? Start here
+
+No terminal, Python or git needed, on macOS or Windows. You need **Spotify
+Premium** (Spotify only lets Premium accounts make the free developer app
+selecta reads playlists with) and about 15 minutes once.
+
+1. Download **`selecta-mac.zip`** or **`selecta-windows.zip`** from the
+   [latest release](https://github.com/the-adi-g/selecta/releases/latest) and
+   unzip it (Windows: right-click → **Extract All**).
+2. Double-click **`Start selecta.command`** (Mac) or **`Start selecta.bat`**
+   (Windows). The first time, your computer warns about a file from the
+   internet. Mac: click **Done**, then **System Settings → Privacy & Security
+   → Open Anyway**. Windows: **More info → Run anyway**.
+3. The first start sets everything up (a few minutes), then your browser opens
+   the setup screens. Follow them; keep the small window open while you use it.
+
+Next time, double-click the same file: it skips the setup and opens the
+dashboard. `READ ME FIRST.txt` in the zip has the details, including how to
+uninstall.
+
 ## Features
 
 - 🎵 **Watch playlists** — `selecta add <playlist url>`; every run re-reads them,
@@ -170,6 +190,10 @@ pytest              # tests       (just test)
 Tests never touch the network or use real audio — Spotify and sockseek are
 faked, and synthetic clips are generated at runtime. See [`CLAUDE.md`](CLAUDE.md)
 for the working rules.
+
+Release zips for the double-click path: `python scripts/build_release.py`
+(needs `uv`) writes `dist/selecta-mac.zip` and `dist/selecta-windows.zip`. The
+launchers are rendered from `packaging/`.
 
 ## Legal & licensing
 

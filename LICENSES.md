@@ -33,10 +33,14 @@ GPL-2.0-**or-later**, and GPLv3 explicitly permits combining with AGPL-3.0.
 |---|---|---|
 | **sockseek** (`fiso64/sockseek`, formerly sldl / slsk-batchdl) | **AGPL-3.0** | Auto-downloaded pinned release (v3.0.5) into the data dir at init/doctor/first sync (including inside the Docker container). Invoked, never imported — its AGPL does not reach our code. |
 | **ffmpeg** | LGPL-2.1+ / GPL (build-dependent) | apt/brew or Docker; invoked for WAV/AIFF→FLAC. |
+| **uv** (`astral-sh/uv`) | MIT OR Apache-2.0 | Fetched at runtime by the double-click launchers (pinned release, Astral's official installer) when the user has none, then invoked to install selecta. Never bundled in the release zips, never imported. |
 
 ## Bundled vs fetched
 
 - **Bundled in the Docker image:** ffmpeg and the Python deps.
-- **Fetched at runtime:** the sockseek binary.
+- **Fetched at runtime:** the sockseek binary; uv (by the release launchers).
+- **In the release zips:** the selecta wheel, a constraints file, the launcher
+  scripts and `LICENSE`. The wheel carries the full source (AGPL source
+  availability); dependencies are downloaded by uv on first start.
 - **Never committed:** secrets (`.env`), downloaded binaries, the SQLite db
   (all gitignored).

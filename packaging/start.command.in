@@ -1,0 +1,86 @@
+#!/bin/bash
+# Double-click launcher for @APP_NAME@ @VERSION@ on macOS.
+#
+# 1. Finds uv (a small, free Python tool manager), installing it into
+#    ~/.local/bin if it's missing. No admin rights; your shell setup is untouched.
+# 2. Installs @APP_NAME@ from the app/ folder next to this file, unless this
+#    exact version is already installed.
+# 3. Starts @APP_NAME@, which opens in your browser.
+#
+# Safe to run again and again: steps already done are skipped.
+set -Eeuo pipefail
+
+press_any_key() {
+  echo "Press any key to close this window."
+  read -r -n 1 -s || true
+}
+
+fail() {
+  trap - ERR
+  echo
+  echo "Something went wrong setting up @APP_NAME@. Send a screenshot of this window to whoever gave you @APP_NAME@."
+  press_any_key
+  exit 1
+}
+trap fail ERR
+
+cd "$(dirname "$0")"
+
+if [ ! -f app/constraints.txt ]; then
+  trap - ERR
+  echo "The app folder is missing. Unzip the whole @APP_NAME@ zip first, then double-click \"Start @APP_NAME@.command\" in the unzipped folder."
+  press_any_key
+  exit 1
+fi
+
+# Prints the path of uv if it is installed, nothing otherwise.
+find_uv() {
+  if command -v uv >/dev/null 2>&1; then
+    command -v uv
+    return 0
+  fi
+  local dir
+  for dir in "${XDG_BIN_HOME:-}" "$HOME/.local/bin" "$HOME/.cargo/bin"; do
+    if [ -n "$dir" ] && [ -x "$dir/uv" ]; then
+      echo "$dir/uv"
+      return 0
+    fi
+  done
+  return 0
+}
+
+UV="$(find_uv)"
+if [ -z "$UV" ]; then
+  echo "Installing uv, a small helper @APP_NAME@ needs. This happens only once..."
+  curl -LsSf "https://astral.sh/uv/@UV_VERSION@/install.sh" | env UV_NO_MODIFY_PATH=1 sh
+  UV="$(find_uv)"
+  [ -n "$UV" ]
+fi
+
+BIN_DIR="$("$UV" tool dir --bin)"
+APP="$BIN_DIR/@APP_NAME@"
+
+# `uv tool list` prints "<name> v<version>" for each installed tool.
+installed() {
+  "$UV" tool list 2>/dev/null \
+    | awk '$1 == "@APP_NAME@" && $2 == "v@VERSION@" { found = 1 } END { exit !found }'
+}
+
+if installed && [ -x "$APP" ]; then
+  :
+else
+  echo "Setting up @APP_NAME@ @VERSION@. The first time this takes a few minutes..."
+  "$UV" tool install --quiet --force --python 3.12 -c app/constraints.txt app/*.whl
+  [ -x "$APP" ]
+fi
+
+trap - ERR
+status=0
+"$APP" app || status=$?
+case "$status" in
+  0 | 129 | 130 | 143) exit 0 ;;  # finished, or the window was closed / Ctrl-C
+  *)
+    press_any_key
+    exit "$status"
+    ;;
+esac

@@ -1,0 +1,96 @@
+@APP_NAME@ @VERSION@ - READ ME FIRST
+
+WHAT THIS IS
+
+@APP_NAME@ turns your Spotify playlists into a folder of music files on your
+computer. You pick the playlists; it looks for each song on the Soulseek
+file-sharing network, downloads a good copy (FLAC, or MP3 at 320 kbps), names
+it neatly, and keeps the folder up to date every time you open it.
+
+Use it responsibly. @APP_NAME@ organises music; it gives you no rights to any.
+A Spotify subscription does not let you download music. Only fetch recordings
+you're entitled to: ones you've bought, that are freely licensed, or that the
+rights-holder shares.
+
+
+WHAT YOU NEED
+
+- Spotify Premium. Spotify only lets Premium accounts make the free
+  "developer app" that @APP_NAME@ uses to read your playlists.
+- About 15 minutes, once. The setup screens walk you through every step.
+- An internet connection.
+- A Mac or a Windows PC. There is nothing else to install yourself.
+
+
+START IT ON A MAC
+
+1. Double-click "Start @APP_NAME@.command" in this folder.
+2. The first time, macOS warns that it can't check the file. Click "Done"
+   (not "Move to Trash"). Then open System Settings > Privacy & Security,
+   scroll down, and click "Open Anyway" next to the message about
+   "Start @APP_NAME@.command". Enter your Mac password if asked, then click
+   "Open Anyway" once more.
+   (On older macOS: right-click the file, choose Open, then click Open.)
+3. A Terminal window opens. If macOS asks whether Terminal may use your
+   Downloads folder, click Allow. The first time, setting up takes a few
+   minutes, then your browser opens the setup screens.
+
+Keep the Terminal window open while you use @APP_NAME@. Closing it stops
+@APP_NAME@.
+
+If your Mac won't let you open it at all: open Terminal (Applications >
+Utilities > Terminal), type bash and a space, drag "Start @APP_NAME@.command"
+into the Terminal window, and press Return. If you unzipped it in Downloads,
+you can paste this line instead:
+
+    bash ~/Downloads/@APP_NAME@/"Start @APP_NAME@.command"
+
+
+START IT ON WINDOWS
+
+1. Right-click the zip you downloaded and choose "Extract All". It won't work
+   from inside the zip.
+2. Double-click "Start @APP_NAME@.bat" in the extracted folder.
+3. If a blue "Windows protected your PC" box appears, click "More info", then
+   "Run anyway".
+4. A black window opens. The first time, setting up takes a few minutes, then
+   your browser opens the setup screens.
+
+Keep the black window open while you use @APP_NAME@. Closing it stops
+@APP_NAME@.
+
+
+NEXT TIME
+
+Double-click the Start file again. It skips the setup and opens @APP_NAME@ in
+your browser. If @APP_NAME@ is already running, it just opens the browser.
+
+To update, download the new zip, unzip it, and double-click Start. Your
+settings and your music are kept.
+
+If something goes wrong, the window says so and stays open. Send a screenshot
+of it to whoever gave you @APP_NAME@.
+
+
+UNINSTALL
+
+1. Close the @APP_NAME@ window.
+2. Remove the program.
+   Mac: open Terminal and paste this line, then press Return:
+       ~/.local/bin/uv tool uninstall @APP_NAME@
+   Windows: press Windows+R, paste this line, then press Enter:
+       cmd /k "%USERPROFILE%\.local\bin\uv.exe" tool uninstall @APP_NAME@
+3. Delete its settings and data. This also deletes your saved Spotify and
+   Soulseek logins.
+   Mac: in Finder choose Go > Go to Folder, paste
+       ~/Library/Application Support
+   and move the @APP_NAME@ folder there to the Trash.
+   Windows: paste %APPDATA% into the File Explorer address bar, press Enter,
+   and delete the @APP_NAME@ folder there. Then do the same with this one:
+       %LOCALAPPDATA%
+
+Your music folder is never deleted. Keep it, or delete it yourself.
+
+uv, the helper the Start file installed, stays in ~/.local/bin on a Mac, or
+%USERPROFILE%\.local\bin on Windows. Other programs may use it too; delete it
+only if you know nothing else does.

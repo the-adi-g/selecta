@@ -24,6 +24,12 @@ of the removed v0.2 features).
   `expected_sha256`; record per-asset checksums at pin-bump time.
 - **Spotify metadata enrichment** — album `release_date` + `label` and artist
   `genres` could ride into the year/label/genre tags.
+- **Move library folder** — let Settings move an existing library to a new
+  folder instead of showing it read-only once the ledger holds files. It must
+  move only ledger-owned files (golden rule 7: anything else in the folder
+  stays put), update every ledger path in the same transaction, survive being
+  interrupted halfway (resume or roll back on the next run), and refuse a
+  target inside the old folder or one that already holds same-named files.
 - **Removed in 0.4.0, when selecta became a Spotify downloader** (all in git
   history before that release):
   - **Audio analysis** — BPM, key → Camelot (Essentia + keyfinder-cli) and
