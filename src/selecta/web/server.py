@@ -332,7 +332,7 @@ class WebApp:
             return _json(202, {"step": step})
 
         if method == "POST" and route == "/api/open-folder":
-            folder = load_settings(self.paths.config_dir, env={}).library.path.expanduser()
+            folder = load_settings(self.paths.config_dir).library.path.expanduser()
             folder.mkdir(parents=True, exist_ok=True)
             open_folder(folder)
             return _json(200, {"path": str(folder)})

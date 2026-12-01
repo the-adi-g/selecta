@@ -551,13 +551,21 @@ def default_runner(argv: list[str], *, cwd: Path | None = None) -> int:
         bufsize=1,
     )
     assert proc.stdout is not None
-    for line in proc.stdout:
-        sys.stdout.write(line)
-        sys.stdout.flush()
-        if any(marker in line for marker in LOGIN_FAILURE_MARKERS):
-            login_failed = True
-    returncode = proc.wait()
-    if login_failed:
+    try:
+        for line in proc.stdout:
+            try:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+            except (OSError, UnicodeError, AttributeError):
+                pass  # no console, or it can't show this text: keep draining
+            if any(marker in line for marker in LOGIN_FAILURE_MARKERS):
+                login_failed = True
+        returncode = proc.wait()
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    if login_failed and returncode != 0:
         raise SoulseekLoginError
     return returncode
 

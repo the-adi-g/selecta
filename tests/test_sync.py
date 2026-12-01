@@ -559,3 +559,62 @@ def test_default_runner_raises_on_a_login_failure_after_exit(
     assert str(info.value) == "Soulseek didn't accept your username or password."
     assert events == ["read", "read", "read", "wait"]
     assert "more" in capsys.readouterr().out
+
+
+def test_a_marker_line_in_a_successful_run_keeps_the_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import selecta.sync as sync_mod
+
+    _fake_popen(monkeypatch, [f"{sync_mod.LOGIN_FAILURE_MARKERS[0]}\n"], 0)
+    assert sync_mod.default_runner(["sockseek"]) == 0
+
+
+def test_default_runner_keeps_draining_when_echo_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import selecta.sync as sync_mod
+
+    events = _fake_popen(monkeypatch, ["a\n", "b\n"], 2)
+
+    class _Bad:
+        def write(self, _text: str) -> int:
+            raise UnicodeEncodeError("cp1252", "x", 0, 1, "nope")
+
+        def flush(self) -> None:
+            pass
+
+    monkeypatch.setattr(sync_mod.sys, "stdout", _Bad())
+    assert sync_mod.default_runner(["sockseek"]) == 2
+    assert events == ["read", "read", "wait"]
+
+
+def test_default_runner_kills_and_reaps_the_child_on_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    import selecta.sync as sync_mod
+
+    events: list[str] = []
+
+    class _Proc:
+        def __init__(self, *_a: object, **_k: object) -> None:
+            def gen() -> Iterator[str]:
+                yield "x\n"
+                raise KeyboardInterrupt
+
+            self.stdout = gen()
+
+        def kill(self) -> None:
+            events.append("kill")
+
+        def wait(self) -> int:
+            events.append("wait")
+            return -9
+
+    monkeypatch.setattr(subprocess, "Popen", _Proc)
+    monkeypatch.setattr("selecta.sync.raise_open_file_limit", lambda *a, **k: None)
+    with pytest.raises(KeyboardInterrupt):
+        sync_mod.default_runner(["sockseek"])
+    assert events == ["kill", "wait"]
