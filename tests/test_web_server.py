@@ -429,3 +429,44 @@ def test_a_login_failure_shows_in_status_and_links_to_setup(tmp_path: Path) -> N
     assert state.error == "Soulseek didn't accept your username or password."
     static = Path(__file__).parent.parent / "src" / "selecta" / "web" / "static"
     assert "/setup?step=soulseek" in (static / "index.html").read_text(encoding="utf-8")
+
+
+def test_status_reports_the_check_interval_in_hours(tmp_path: Path) -> None:
+    _status, payload = _get(_app(tmp_path), "/api/status")
+    assert payload["interval_hours"] == 6  # type: ignore[index]
+
+
+def test_setting_the_check_interval_persists_and_keeps_other_settings(tmp_path: Path) -> None:
+    from selecta.config import load_settings
+
+    app = _app(tmp_path)
+    status, payload = _post(app, "/api/settings/interval", {"hours": 2})
+    assert status == 200 and payload == {"hours": 2}
+    settings = load_settings(app.paths.config_dir, env={})
+    assert settings.schedule.interval_minutes == 120
+    assert settings.library.path == tmp_path / "lib"
+    _status, after = _get(app, "/api/status")
+    assert after["interval_hours"] == 2  # type: ignore[index]
+
+
+@pytest.mark.parametrize("hours", [0, 25, -3, 2.5, "6", True, None])
+def test_a_bad_check_interval_is_400(tmp_path: Path, hours: object) -> None:
+    app = _app(tmp_path)
+    before = app.paths.settings_file.read_text(encoding="utf-8")
+    status, payload = _post(app, "/api/settings/interval", {"hours": hours})
+    assert status == 400
+    assert payload == {"error": "Pick a number of hours between 1 and 24."}
+    assert app.paths.settings_file.read_text(encoding="utf-8") == before
+
+
+def test_setting_the_check_interval_needs_the_token(tmp_path: Path) -> None:
+    status, _payload = _post(_app(tmp_path), "/api/settings/interval", {"hours": 2}, token="no")
+    assert status == 403
+
+
+def test_dashboard_offers_the_check_interval() -> None:
+    static = Path(__file__).parent.parent / "src" / "selecta" / "web" / "static"
+    page = (static / "index.html").read_text(encoding="utf-8")
+    assert "Check for new music every" in page
+    assert "/api/settings/interval" in page
+    assert 'min="1"' in page and 'max="24"' in page

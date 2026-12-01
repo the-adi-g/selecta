@@ -151,7 +151,8 @@ sync:
 
 schedule:
   mode: {_yaml_scalar(s.schedule.mode)}              # manual | timer
-  interval_minutes: {s.schedule.interval_minutes}
+  interval_minutes: {s.schedule.interval_minutes}   # how often to check for new music
+  fetch_on_open: {_yaml_scalar(s.schedule.fetch_on_open)}   # the app checks as soon as it opens
 """
     path.write_text(text, encoding="utf-8")
 

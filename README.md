@@ -123,6 +123,7 @@ Docker: `./setup.sh` does the same inside a container (the image is
 | `history` | What changed: arrivals, replacements, re-downloads, playlist changes (`--since 7d`). |
 | `prune` | Delete files for tracks every playlist dropped (asks first; never touches `enqueue`d tracks). |
 | `serve` | Browser UI on `127.0.0.1:8765` — status, a button per step, live log, watchlist/queue editing. |
+| `app` | What the double-click launcher runs: opens the browser UI (guided setup on first launch), fetches new music on open and every `schedule.interval_minutes` while open. A second launch reopens the running copy. |
 
 Global flags: `--config <dir>`, `--data <dir>`, `--verbose`, `--log-file`.
 

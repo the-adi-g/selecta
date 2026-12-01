@@ -37,7 +37,8 @@ def test_help_lists_exactly_the_commands() -> None:
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
     for cmd in ("add", "unwatch", "enqueue", "sync", "ingest", "dedup", "run", "status",
-                "history", "prune", "serve", "spotify-auth", "doctor", "init", "guide"):
+                "history", "prune", "serve", "app", "spotify-auth", "doctor", "init",
+                "guide"):
         assert cmd in result.output
     for gone in ("analyze", "import", "scan"):
         assert f" {gone} " not in result.output
@@ -233,3 +234,75 @@ def test_sync_source_filter() -> None:
 
     with pytest.raises(typer.Exit):
         _select_entries(entries, "nope")
+
+
+def _no_bind(*_a: object) -> object:
+    raise AssertionError("must not bind")
+
+
+def test_app_reopens_a_running_copy(
+    env: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import webbrowser
+
+    from selecta.web import launch
+    from selecta.web.server import load_or_create_token
+
+    _config, data_dir, flags = env
+    opened: list[str] = []
+    monkeypatch.setattr(launch, "probe", lambda _port: "ours")
+    monkeypatch.setattr(launch, "make_server", _no_bind)
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url))
+    result = runner.invoke(app, [*flags, "app"])
+    assert result.exit_code == 0
+    token = load_or_create_token(resolve_paths(data_dir=data_dir))
+    assert opened == [launch.app_url(8765, token)]
+
+
+def test_app_refuses_a_port_another_program_holds(
+    env: tuple[Path, Path, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import webbrowser
+
+    from selecta.web import launch
+
+    _config, _data, flags = env
+    monkeypatch.setattr(launch, "probe", lambda _port: "other")
+    monkeypatch.setattr(launch, "make_server", _no_bind)
+    monkeypatch.setattr(webbrowser, "open", lambda _url: pytest.fail("opened a browser"))
+    result = runner.invoke(app, [*flags, "app"])
+    assert result.exit_code == 1
+    assert (
+        "Port 8765 is being used by another program. "
+        "Close it (or restart your computer) and try again."
+    ) in result.output
+
+
+def test_dispatch_without_settings_is_a_plain_error(tmp_path: Path) -> None:
+    from selecta.cli import AppContext, _make_dispatch
+
+    paths = resolve_paths(tmp_path / "config", tmp_path / "data")
+    dispatch = _make_dispatch(AppContext(paths=paths, verbose=False))
+    with pytest.raises(RuntimeError, match="Finish setting up"):
+        dispatch("run")
+
+
+def test_serve_starts_without_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from selecta.web import server as web_server
+
+    served: list[object] = []
+
+    class Server:
+        def serve_forever(self) -> None:
+            served.append(self)
+            raise KeyboardInterrupt
+
+        def server_close(self) -> None:
+            pass
+
+    monkeypatch.setattr(web_server, "make_server", lambda *_a: Server())
+    flags = ["--config", str(tmp_path / "nope"), "--data", str(tmp_path / "d")]
+    result = runner.invoke(app, [*flags, "serve"])
+    assert result.exit_code == 0 and served

@@ -22,6 +22,7 @@ _COVERED_BY = {
     "web/runner": "test_web_runner",
     "web/server": "test_web_server",
     "web/setup_api": "test_web_setup",
+    "web/launch": "test_web_launch",
     "web/__init__": "test_web_runner",  # a lazy re-export shim, nothing of its own
 }
 

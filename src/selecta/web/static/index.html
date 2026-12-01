@@ -35,6 +35,7 @@
   #message { margin: 0 0 1rem; min-height: 1.5em; }
   nav a { margin-right: 1rem; }
   details summary { cursor: pointer; margin-bottom: .6rem; }
+  #hours { font: inherit; width: 3.5em; padding: .1rem .3rem; }
 </style>
 
 <h1><span id="app-name"></span></h1>
@@ -45,6 +46,13 @@
   <button id="get" class="big">Get new music</button>
   <button id="open" class="big">Open music folder</button>
   <p id="message"></p>
+  <p id="schedule">
+    <label for="hours">Check for new music every</label>
+    <input id="hours" type="number" min="1" max="24" step="1" inputmode="numeric">
+    hours
+    <button id="save-hours" class="small">Save</button>
+    <span id="hours-msg" class="muted"></span>
+  </p>
 </section>
 
 <nav>
@@ -112,6 +120,25 @@ for (const a of document.querySelectorAll("nav a")) {
   a.href = `/setup?step=${a.dataset.step}&token=${encodeURIComponent(TOKEN)}`;
 }
 
+const hours = document.getElementById("hours");
+const hoursMsg = document.getElementById("hours-msg");
+let hoursShown = false;   // fill the box once; later refreshes must not undo typing
+document.getElementById("save-hours").onclick = async () => {
+  const n = Number(hours.value);
+  hoursMsg.className = "muted";
+  hoursMsg.textContent = "";
+  const res = await api("/api/settings/interval", {
+    method: "POST", body: JSON.stringify({ hours: Number.isInteger(n) ? n : hours.value }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (res.ok) {
+    hoursMsg.textContent = "Saved.";
+  } else {
+    hoursMsg.className = "err";
+    hoursMsg.textContent = body.error || "Couldn't save that.";
+  }
+};
+
 async function start(step) {
   const res = await api(`/api/jobs/${step}`, { method: "POST", body: "{}" });
   if (!res.ok) await fail(res);
@@ -173,6 +200,10 @@ async function refresh() {
   if (!res.ok) return;
   const s = await res.json();
   document.getElementById("summary").textContent = s.summary;
+  if (!hoursShown && s.interval_hours) {
+    hours.value = s.interval_hours;
+    hoursShown = true;
+  }
   document.getElementById("status").innerHTML =
     Object.entries(s.tracks).map(([k, v]) => `<tr><td>${k}</td><td class="n">${v}</td></tr>`).join("")
     + (s.missed

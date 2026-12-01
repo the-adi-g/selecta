@@ -28,7 +28,8 @@ sync:
 
 schedule:
   mode: manual                 # manual | timer (read by the systemd/launchd units)
-  interval_minutes: 360
+  interval_minutes: 360        # also how often `app` checks while open (dashboard: 1-24 hours)
+  fetch_on_open: true          # `app` checks for new music as soon as it opens
 ```
 
 Only **FLAC** and **MP3** are ever accepted (`--format flac,mp3`). Names in

@@ -30,6 +30,8 @@ from urllib.parse import unquote, urlparse
 from selecta import APP_NAME, __version__
 from selecta.config import (
     AppPaths,
+    ConfigError,
+    load_schedule,
     load_secrets,
     load_settings,
     load_watchlist,
@@ -288,7 +290,9 @@ class WebApp:
             return _json(200, {"app": APP_NAME, "version": __version__})
         if route == "/api/status":
             with Database.open(self.paths.db_path) as db:
-                return _json(200, build_status(db))
+                payload = build_status(db)
+            payload["interval_hours"] = load_schedule(self.paths.config_dir).interval_minutes / 60
+            return _json(200, payload)
         if route == "/api/watchlist":
             watchlist = load_watchlist(self.paths.config_dir)
             return _json(
@@ -337,6 +341,9 @@ class WebApp:
             open_folder(folder)
             return _json(200, {"path": str(folder)})
 
+        if method == "POST" and route == "/api/settings/interval":
+            return self._set_interval(payload)
+
         if method == "POST" and route == "/api/watchlist":
             try:
                 added = add_source(
@@ -370,6 +377,24 @@ class WebApp:
             return _json(201, {"outcome": queued.outcome, "track": queued.track.label})
 
         return _json(404, {"error": f"no such endpoint: {route}"})
+
+    def _set_interval(self, payload: Any) -> Response:
+        """How often the app checks for new music, in whole hours (1-24)."""
+        from selecta.wizard import write_settings
+
+        hours = payload.get("hours") if isinstance(payload, dict) else None
+        if isinstance(hours, bool) or not isinstance(hours, int) or not 1 <= hours <= 24:
+            return _json(400, {"error": "Pick a number of hours between 1 and 24."})
+        try:
+            # The file alone, not env overrides, so saving never bakes them in.
+            current = load_settings(self.paths.config_dir, env={})
+        except ConfigError:
+            return _json(400, {"error": "Finish setting up first, then try again."})
+        schedule = current.schedule.model_copy(update={"interval_minutes": hours * 60})
+        write_settings(
+            self.paths.settings_file, current.model_copy(update={"schedule": schedule})
+        )
+        return _json(200, {"hours": hours})
 
 
 class _Handler(BaseHTTPRequestHandler):

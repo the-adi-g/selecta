@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from logging.handlers import RotatingFileHandler
@@ -530,6 +530,35 @@ def run_all(ctx: typer.Context) -> None:
         _render_dedup(dedup_step(db))
 
 
+def _make_dispatch(app_ctx: AppContext) -> Callable[[str], None]:
+    """The browser's job runner: run one step, or the whole chain, like the CLI.
+
+    Settings are read per job, not at startup, so the server can start before
+    setup has written them — and picks up any change made since.
+    """
+
+    def _dispatch(step: str) -> None:
+        if not app_ctx.paths.settings_file.exists():
+            raise RuntimeError(f"{APP_NAME} isn't set up yet. Finish setting up first.")
+        try:
+            settings = load_settings(app_ctx.paths.config_dir)
+        except ConfigError as exc:
+            raise RuntimeError(
+                f"Your settings file has a problem ({app_ctx.paths.settings_file}). "
+                f"Fix or delete it, then try again.\n{exc}"
+            ) from exc
+        pipeline_ctx = _context(app_ctx, settings)
+        with Database.open(app_ctx.paths.db_path) as db:
+            if step in {"run", "sync"}:
+                sync_step(db, pipeline_ctx)
+            if step == "ingest":
+                ingest_step(db, pipeline_ctx)
+            if step in {"run", "dedup"}:
+                dedup_step(db)
+
+    return _dispatch
+
+
 @app.command()
 def serve(
     ctx: typer.Context,
@@ -542,29 +571,17 @@ def serve(
 
     Reads the same settings and database as the CLI and shares the pipeline
     lock. Endpoints that change state require the token in the printed URL.
+    Starts without settings too: the page then walks through setup.
     """
     import webbrowser
 
+    from selecta.web import server as web_server
     from selecta.web.runner import JobRunner
-    from selecta.web.server import WebApp, make_server, new_token
 
     app_ctx = _ctx(ctx)
-    settings = _settings(app_ctx)
-
-    def _dispatch(step: str) -> None:
-        """Run one step, or the whole chain. Mirrors the CLI exactly."""
-        pipeline_ctx = _context(app_ctx, settings)
-        with Database.open(app_ctx.paths.db_path) as db:
-            if step in {"run", "sync"}:
-                sync_step(db, pipeline_ctx)
-            if step == "ingest":
-                ingest_step(db, pipeline_ctx)
-            if step in {"run", "dedup"}:
-                dedup_step(db)
-
-    web_app = WebApp(paths=app_ctx.paths, token=new_token())
-    web_app.runner = JobRunner(app_ctx.paths, _dispatch)
-    server = make_server(web_app, "127.0.0.1", port)
+    web_app = web_server.WebApp(paths=app_ctx.paths, token=web_server.new_token())
+    web_app.runner = JobRunner(app_ctx.paths, _make_dispatch(app_ctx))
+    server = web_server.make_server(web_app, "127.0.0.1", port)
     url = f"http://127.0.0.1:{port}/?token={web_app.token}"
     console.print(f"[green]{APP_NAME} web[/green] -> {url}")
     console.print("[dim]Ctrl-C to stop.[/dim]")
@@ -576,6 +593,28 @@ def serve(
         console.print("\nStopped.")
     finally:
         server.server_close()
+
+
+@app.command(
+    name="app",
+    help=f"Open {APP_NAME} in your browser and keep fetching new music while it's open.",
+)
+def open_app(
+    ctx: typer.Context,
+    port: Annotated[int, typer.Option(help="Port to listen on.")] = 8765,
+) -> None:
+    """What the double-click launcher runs: setup on first launch, the dashboard after."""
+    from selecta.web.launch import run_app
+
+    app_ctx = _ctx(ctx)
+    code = run_app(
+        app_ctx.paths,
+        port,
+        _make_dispatch(app_ctx),
+        say=lambda message: console.print(message, markup=False, highlight=False, soft_wrap=True),
+    )
+    if code:
+        raise typer.Exit(code=code)
 
 
 @app.command()

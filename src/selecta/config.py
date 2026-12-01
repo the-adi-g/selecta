@@ -36,6 +36,7 @@ __all__ = [
     "WatchlistEntry",
     "load_secrets",
     "load_settings",
+    "load_schedule",
     "add_watchlist_entry",
     "remove_watchlist_entry",
     "default_config_dir",
@@ -121,6 +122,8 @@ class ScheduleSettings(_Strict):
 
     mode: ScheduleMode = "manual"
     interval_minutes: int = Field(360, gt=0)
+    # The desktop app fetches new music as soon as it opens, then every interval.
+    fetch_on_open: bool = True
 
 
 class Settings(_Strict):
@@ -340,6 +343,18 @@ def load_settings(
         return Settings.model_validate(data)
     except ValidationError as exc:
         raise ConfigError(_format_validation_error(SETTINGS_FILENAME, exc)) from exc
+
+
+def load_schedule(config_dir: Path) -> ScheduleSettings:
+    """The schedule settings, or the defaults while there is no valid settings file.
+
+    For the long-running app: it starts before setup has written settings.yaml,
+    and a timer must keep ticking even if the file is mid-edit or broken.
+    """
+    try:
+        return load_settings(config_dir).schedule
+    except ConfigError:
+        return ScheduleSettings()
 
 
 def load_watchlist(config_dir: Path) -> Watchlist:
