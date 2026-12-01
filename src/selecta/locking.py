@@ -8,6 +8,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from selecta.config import AppPaths
 
@@ -16,22 +17,34 @@ __all__ = ["AlreadyRunning", "pipeline_lock"]
 LOCK_FILENAME = "pipeline.lock"
 
 
+# Windows byte-range locks are mandatory: a locked byte cannot be read by other
+# processes. The pid is written at the start of the file, so lock a sentinel
+# byte far past it (locking beyond EOF is valid) to keep the pid readable.
+_WIN_LOCK_OFFSET = 2**20
+
+
+def _win_try_lock(fd: int, msvcrt_mod: Any) -> bool:
+    try:
+        os.lseek(fd, _WIN_LOCK_OFFSET, os.SEEK_SET)
+        msvcrt_mod.locking(fd, msvcrt_mod.LK_NBLCK, 1)
+    except OSError:
+        return False
+    return True
+
+
+def _win_unlock(fd: int, msvcrt_mod: Any) -> None:
+    os.lseek(fd, _WIN_LOCK_OFFSET, os.SEEK_SET)
+    msvcrt_mod.locking(fd, msvcrt_mod.LK_UNLCK, 1)
+
+
 if sys.platform == "win32":
     import msvcrt
 
     def _try_lock(fd: int) -> bool:
-        # Locks one byte at the current position; the file is freshly opened
-        # in append mode so that is offset 0 for every contender.
-        try:
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        except OSError:
-            return False
-        return True
+        return _win_try_lock(fd, msvcrt)
 
     def _unlock(fd: int) -> None:
-        os.lseek(fd, 0, os.SEEK_SET)
-        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        _win_unlock(fd, msvcrt)
 
 else:
     import fcntl
@@ -72,7 +85,8 @@ def pipeline_lock(paths: AppPaths) -> Iterator[None]:
 
     Uses ``flock`` (``msvcrt.locking`` on Windows), which the OS releases when
     the holding process dies — a crashed run therefore never strands the
-    lock, which is the failure mode that makes a plain "does the lockfile exist" check unusable.
+    lock, which is the failure mode that makes a plain "does the lockfile
+    exist" check unusable.
 
     Raises :class:`AlreadyRunning`, carrying the holder's pid, if it is taken.
     """

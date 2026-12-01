@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -90,7 +91,8 @@ def test_cli_spotify_auth_merges_env(tmp_path: Path, monkeypatch: pytest.MonkeyP
     text = (config / ".env").read_text()
     assert "SPOTIFY_REFRESH_TOKEN=rt-new" in text
     assert "SLSK_USER=me" in text  # merge preserved unmanaged keys
-    assert (config / ".env").stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":
+        assert (config / ".env").stat().st_mode & 0o777 == 0o600
 
 
 def test_redirect_uri_is_the_whitelisted_loopback() -> None:

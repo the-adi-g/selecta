@@ -204,12 +204,16 @@ def default_data_dir() -> Path:
 
 
 def make_private(path: Path) -> None:
-    """Restrict a file to its owner (0600). Best effort: a no-op where the
-    filesystem has no POSIX modes (Windows keeps per-user profile ACLs)."""
+    """Restrict a file to its owner (0600).
+
+    On POSIX a failure raises: secrets must not silently stay world-readable.
+    On Windows there are no POSIX modes (the per-user profile ACLs apply), so
+    failure is ignored."""
     try:
         os.chmod(path, 0o600)
     except OSError:
-        pass
+        if sys.platform != "win32":
+            raise
 
 
 @dataclass(frozen=True)

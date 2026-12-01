@@ -182,3 +182,24 @@ def test_make_private_restricts_mode(tmp_path: Path) -> None:
     make_private(p)
     if os.name == "posix":
         assert stat.S_IMODE(p.stat().st_mode) == 0o600
+
+
+def test_make_private_raises_on_posix(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def boom(path: object, mode: int) -> None:
+        raise PermissionError("nope")
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "chmod", boom)
+    with pytest.raises(OSError):
+        make_private(tmp_path)
+
+
+def test_make_private_ignores_failure_on_windows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def boom(path: object, mode: int) -> None:
+        raise PermissionError("nope")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(os, "chmod", boom)
+    make_private(tmp_path)

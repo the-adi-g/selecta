@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 import stat
 import tarfile
 import zipfile
@@ -112,7 +113,8 @@ def test_ensure_sldl_downloads_and_extracts(tmp_path: Path) -> None:
     assert binary.exists()
     assert binary.name == "sockseek-v3.0.5"  # version-scoped install
     assert binary.read_bytes() == b"#!/bin/true\n"
-    assert binary.stat().st_mode & 0o111  # executable
+    if os.name == "posix":
+        assert binary.stat().st_mode & 0o111  # executable
     assert len(calls) == 1
 
 
@@ -327,6 +329,7 @@ def test_the_credential_file_exists_only_during_the_run(tmp_path: Path) -> None:
     assert not list((tmp_path / "data").glob("*.conf"))
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
 def test_the_config_file_is_private(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import selecta.sync as sync
 

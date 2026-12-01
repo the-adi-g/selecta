@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -129,8 +130,8 @@ def test_wizard_secrets_go_only_to_env_and_are_private(tmp_path: Path) -> None:
     secrets = load_secrets(paths.env_file)
     assert secrets.slsk_user == "dj" and secrets.slsk_pass == "hunter2"
     # .env must be private (0600).
-    mode = paths.env_file.stat().st_mode & 0o777
-    assert mode == 0o600
+    if os.name == "posix":
+        assert paths.env_file.stat().st_mode & 0o777 == 0o600
 
 
 def test_wizard_skips_spotify_when_declined(tmp_path: Path) -> None:
@@ -224,6 +225,7 @@ def test_env_preserves_keys_the_wizard_does_not_manage(tmp_path: Path) -> None:
     assert values["SLSK_USER"] == "dj"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
 def test_env_is_owner_readable_only(tmp_path: Path) -> None:
     from selecta.wizard import write_env
 
