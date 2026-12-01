@@ -39,7 +39,9 @@ __all__ = [
     "Platform",
     "SLDL_RELEASE",
     "SldlError",
+    "OPEN_FILE_TARGET",
     "default_runner",
+    "raise_open_file_limit",
     "detect_platform",
     "download_wanted",
     "ensure_sldl",
@@ -472,8 +474,52 @@ class DownloadSummary:
     track_ids: list[int] = field(default_factory=list)
 
 
+# Descriptors sockseek may hold open. macOS starts terminal and launchd
+# processes at a soft limit of 256; sockseek talks to many peers at once
+# (more under --desperate) and ran out mid-run, dying with "Too many open
+# files" while writing its index. 10240 is macOS's per-process OPEN_MAX, so it
+# is accepted there and is ample on Linux.
+OPEN_FILE_TARGET = 10240
+
+
+def raise_open_file_limit(
+    target: int = OPEN_FILE_TARGET,
+    *,
+    getter: Callable[[], tuple[int, int]] | None = None,
+    setter: Callable[[tuple[int, int]], None] | None = None,
+    infinity: int | None = None,
+) -> int | None:
+    """Lift this process's soft open-file limit toward ``target``; children inherit it.
+
+    Never lowers the limit and never exceeds the hard limit. Returns the soft
+    limit now in force, or ``None`` where the platform has no rlimits (Windows).
+    A refusal from the OS is logged and tolerated: sockseek then runs as before.
+    """
+    if getter is None or setter is None or infinity is None:
+        try:
+            import resource
+        except ImportError:  # Windows
+            return None
+        getter = getter or (lambda: resource.getrlimit(resource.RLIMIT_NOFILE))
+        setter = setter or (lambda lim: resource.setrlimit(resource.RLIMIT_NOFILE, lim))
+        infinity = resource.RLIM_INFINITY if infinity is None else infinity
+    soft, hard = getter()
+    wanted = target if hard == infinity else min(target, hard)
+    if soft != infinity and soft < wanted:
+        try:
+            setter((wanted, hard))
+        except (ValueError, OSError) as exc:
+            _log.warning("could not raise the open-file limit to %d: %s", wanted, exc)
+            return soft
+        _log.debug("open-file limit raised from %d to %d", soft, wanted)
+        return wanted
+    return soft
+
+
 def default_runner(argv: list[str], *, cwd: Path | None = None) -> int:
-    """Default sockseek runner. Inherits the ambient environment unchanged."""
+    """Default sockseek runner. Inherits the ambient environment, with the
+    open-file limit raised first (see :data:`OPEN_FILE_TARGET`)."""
+    raise_open_file_limit()
     completed = subprocess.run(  # noqa: S603 - argv is built from config, not a shell
         argv,
         cwd=cwd,

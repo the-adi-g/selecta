@@ -433,3 +433,76 @@ def test_a_delivered_mp3_under_320_is_rejected(
         assert summary.missed == 1 and row.status == TrackStatus.WANTED
         assert row.note is not None and "need 320" in row.note
         assert not list((tmp_path / "lib").rglob("*.mp3"))
+
+
+# --- open-file limit ---------------------------------------------------------
+# macOS hands GUI/terminal processes a soft limit of 256 descriptors; sockseek
+# (many peer sockets under --desperate) exhausted it and died writing its index.
+
+INF = -1  # stands in for resource.RLIM_INFINITY in these fakes
+
+
+class _Limits:
+    def __init__(self, soft: int, hard: int, *, fail: bool = False) -> None:
+        self.soft, self.hard, self.fail = soft, hard, fail
+
+    def get(self) -> tuple[int, int]:
+        return self.soft, self.hard
+
+    def set(self, limits: tuple[int, int]) -> None:
+        if self.fail:
+            raise ValueError("not allowed")
+        self.soft, self.hard = limits
+
+
+def _raise(limits: _Limits, target: int = 10240) -> int | None:
+    from selecta.sync import raise_open_file_limit
+
+    return raise_open_file_limit(
+        target, getter=limits.get, setter=limits.set, infinity=INF
+    )
+
+
+def test_open_file_limit_is_raised_to_the_target() -> None:
+    limits = _Limits(256, INF)
+    assert _raise(limits) == 10240
+    assert (limits.soft, limits.hard) == (10240, INF)
+
+
+def test_open_file_limit_never_exceeds_the_hard_limit() -> None:
+    limits = _Limits(256, 4096)
+    assert _raise(limits) == 4096
+    assert limits.hard == 4096
+
+
+def test_open_file_limit_is_never_lowered() -> None:
+    limits = _Limits(1_048_576, INF)
+    assert _raise(limits) == 1_048_576
+    assert limits.soft == 1_048_576
+
+
+def test_open_file_limit_failure_is_tolerated() -> None:
+    limits = _Limits(256, INF, fail=True)
+    assert _raise(limits) == 256
+
+
+def test_default_runner_raises_the_limit_before_starting_sockseek(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    import selecta.sync as sync_mod
+
+    order: list[str] = []
+    monkeypatch.setattr(sync_mod, "raise_open_file_limit", lambda *a, **k: order.append("limit"))
+
+    class _Done:
+        returncode = 0
+
+    def fake_run(*_args: object, **_kwargs: object) -> _Done:
+        order.append("run")
+        return _Done()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert sync_mod.default_runner(["sockseek"]) == 0
+    assert order == ["limit", "run"]
